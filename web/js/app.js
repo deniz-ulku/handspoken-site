@@ -248,7 +248,9 @@ let skip = 0, emaMs = 0, lastFrameT = 0, fpsT = performance.now(), fpsN = 0;
 // jitter filters: drawing always; recognition uses smoothed body points with ?psmooth=1 (default decided by tests)
 const POSE_SMOOTH = params.get('psmooth') === '1';
 const LITE_HAND = 'models/hand_landmarker_lite.task', AUTO_LITE = params.get('autolite') === '1';
-const poseDrawF = new PointsFilter({ minCutoff: 1.0, beta: 6 }), handDrawF = new HandsFilter({ minCutoff: 1.5, beta: 10, dCutoff: 2 });
+// drawing only (recognition has its own): the body moves slowly, so its dots are smoothed hard - tracking noise on
+// phones read as 'fast motion' and passed straight through with beta 6, which made the dots shake
+const poseDrawF = new PointsFilter({ minCutoff: 0.5, beta: 1.2 }), handDrawF = new HandsFilter({ minCutoff: 1.2, beta: 5, dCutoff: 1.5 });
 const poseRecF = new PointsFilter({ minCutoff: 1.0, beta: 6 });
 function loop() {
   const video = $('video');
@@ -376,7 +378,9 @@ function tick(video) {
   // the video already shows a newer frame than the one just analysed: draw the dots that much ahead (= no visible lag)
   // slow devices (phones): predicting ahead from few, far-apart frames overshoots and makes the dots jump => no lead
   const lead = emaMs > 35 ? 0 : Math.min(0.15, (performance.now() - now) / 1000);
-  drawOverlay({ ...det, poseRaw: poseDrawF.filter(det.poseRaw, now / 1000, lead), hands: handDrawF.filter(det.hands, now / 1000, lead) });
+  const drawPose = poseDrawF.filter(det.poseRaw, now / 1000, lead);
+  if (drawPose && SV.jit) { const q = [drawPose[11], drawPose[12]], l = SV.jit.last; if (l && q[0] && l[0]) SV.jit.sum += Math.hypot(q[0].x - l[0].x, q[0].y - l[0].y) + Math.hypot(q[1].x - l[1].x, q[1].y - l[1].y), SV.jit.n++; SV.jit.last = q.map(p => p && { x: p.x, y: p.y }); }
+  drawOverlay({ ...det, poseRaw: drawPose, hands: handDrawF.filter(det.hands, now / 1000, lead) });
   const t3 = performance.now();
   SV.stats.recMs = 0.9 * (SV.stats.recMs || 0) + 0.1 * (t2 - t1); SV.stats.drawMs = 0.9 * (SV.stats.drawMs || 0) + 0.1 * (t3 - t2);
   SV.stats.recMax = Math.max(SV.stats.recMax || 0, t2 - t1); if (recognizer?.worker) { SV.stats.workerMs = recognizer.ms; SV.stats.dropped = recognizer.dropped; }
@@ -390,16 +394,19 @@ const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 
 const TRAILS = [[], []];
 // phones: fill the screen with the camera (crop the edges) unless that would cut off too much of the picture
 let fitT = 0;
+addEventListener('resize', () => { fitT = 0; });
 function fitStage(w, h) {
   const st = $('stage'), r = st.getBoundingClientRect();
   if (!w || !h || !r.width || !r.height) return;
-  const a = w / h, b = r.width / r.height, lost = 1 - Math.min(a / b, b / a);
-  st.classList.toggle('fill', matchMedia('(max-width: 760px)').matches && lost < 0.4);
+  const a = w / h, b = r.width / r.height, lost = 1 - Math.min(a / b, b / a), on = st.classList.contains('fill');
+  // hysteresis: never flip back and forth when the size sits near the limit (that looked like shaking)
+  const want = matchMedia('(max-width: 760px)').matches && (on ? lost < 0.55 : lost < 0.45);
+  if (want !== on) st.classList.toggle('fill', want);
 }
 function drawOverlay(det) {
   const c = $('overlay'), ctx = c.getContext('2d');
   if (c.width !== det.w || c.height !== det.h) { c.width = det.w; c.height = det.h; fitT = 0; }
-  if (++fitT % 30 === 1) fitStage(det.w, det.h);
+  if (++fitT % 30 === 1) fitStage(det.w, det.h);   // cheap; hysteresis keeps it from flipping
   ctx.clearRect(0, 0, c.width, c.height);
   if (!S.skel) return;
   const P = q => [q.x * c.width, q.y * c.height];

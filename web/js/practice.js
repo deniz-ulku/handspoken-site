@@ -88,13 +88,15 @@ function box(xs, ys, pad = 0.08) {
 }
 
 /** the glowing skeleton (also used for the live overlay). P maps a landmark to canvas pixels. */
+const SEEN = [];
 export function drawBody(ctx, P, pose, hands, lw = 2, trails = null, glow = true) {
   ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   if (pose) {
     ctx.strokeStyle = 'rgba(239,231,219,.35)'; ctx.lineWidth = lw * 1.2; ctx.beginPath();
     // body points the tracker is unsure of (out of frame, e.g. elbows on an upright phone) are guesses that jump
     // around: only draw points it can see
-    const seen = k => pose[k] && (pose[k].visibility ?? pose[k][3] ?? 1) > 0.5;
+    // shown above .6, hidden below .4 (in between: as before), so points near the limit don't blink on and off
+    const seen = k => { const v = pose[k] ? (pose[k].visibility ?? pose[k][3] ?? 1) : 0; SEEN[k] = v > 0.6 ? true : v < 0.4 ? false : SEEN[k] ?? v >= 0.5; return SEEN[k]; };
     for (const [a, b] of ARMS) { if (!seen(a) || !seen(b)) continue; const p = P(pose[a]), q = P(pose[b]); ctx.moveTo(...p); ctx.lineTo(...q); }
     ctx.stroke();
     ctx.fillStyle = 'rgba(239,231,219,.55)';

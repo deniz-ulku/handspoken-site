@@ -353,8 +353,9 @@ a { color: var(--accent); }
    the conversation is a short strip, the controls are one row that scrolls sideways. */
 @media (max-width: 760px) {
   .stage.fill video, .stage.fill canvas#overlay { object-fit: cover; }
-  .talk { max-height: 13vh; }
+  .talk { height: 13vh; height: 13svh; max-height: none; overflow-y: auto; }   /* fixed: a growing strip would resize (and re-zoom) the camera */
   .talk-foot { display: none; }
+  .live { grid-template-rows: minmax(0, 1fr) auto auto; }
   .bar { flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding: 8px 10px; padding-bottom: max(8px, env(safe-area-inset-bottom)); scrollbar-width: none; }
   .bar::-webkit-scrollbar { display: none; }
   .bar-actions { flex-wrap: nowrap; gap: 6px; }
