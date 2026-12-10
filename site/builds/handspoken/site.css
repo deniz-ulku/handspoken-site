@@ -13,7 +13,7 @@ button, input { font: inherit; color: inherit; }
 button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; cursor: pointer; }
 
 /* one screen: the film takes ~65%, the way in takes the rest */
-.start { height: 100vh; height: 100dvh; overflow: hidden; display: grid; grid-template-columns: minmax(0, 65fr) minmax(0, 35fr); gap: var(--gap); padding: var(--gap); }
+.start { position: relative; z-index: 1; height: 100vh; height: 100dvh; overflow: hidden; display: grid; grid-template-columns: minmax(0, 65fr) minmax(0, 35fr); gap: var(--gap); padding: var(--gap); }
 
 .stage { position: relative; margin: 0; border-radius: 22px; overflow: hidden; background: #0d0a08; min-height: 0;
   box-shadow: 0 0 0 1px rgba(255,240,220,.06) inset, 0 40px 80px -40px rgba(0,0,0,.8); }

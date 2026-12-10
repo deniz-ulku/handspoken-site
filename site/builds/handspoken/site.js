@@ -1,6 +1,7 @@
 // Start page. The film is a Cycles render of a hand driven by real tracked signing (AUTSL test signers: SEN, then NASIL).
 // The corner caption is not scripted: the app's own word model reads the same two recordings, in this browser.
 import { Model } from '../../../web/js/nn.js';
+import { startTrace } from '../../../web/js/trace.js';
 import { FeatureStream, buildWindow, mirrorWindow } from '../../../web/js/wordseq.js';
 import { composeTR, SIGNS } from '../../../web/js/tr.js';
 
@@ -97,3 +98,5 @@ stage.addEventListener('animationend', e => { if (e.animationName === 'stageIn')
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   addEventListener('load', () => setTimeout(() => navigator.serviceWorker.register('../../../web/sw.js', { scope: '../../../web/', updateViaCache: 'none' }).catch(() => {}), 1200));
 }
+
+startTrace(document.body);

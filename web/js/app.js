@@ -12,14 +12,17 @@ import { Practice, drawBody } from './practice.js';
 import { SIGNS } from './tr.js';
 import { PointsFilter, HandsFilter } from './smooth.js';
 import { mountOnboard } from './onboard.js';
+import { startTrace } from './trace.js';
+let stopTrace = null;
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
 
 // ---------------- settings ----------------
-const DEFAULTS = { lang: 'tr', voice: 'woman', name: '', names: '', hold: 0.25, gap: 1.3, speakMode: 'sentence', autocorrect: true, skel: true, corner: 'bottom-left', text: 1, perf: 'auto', mode: 'auto', muted: false, talk: true, sink: '' };
+const DEFAULTS = { lang: 'tr', voice: 'woman', name: '', names: '', hold: 0.25, gap: 0.8, speakMode: 'sentence', autocorrect: true, skel: true, corner: 'bottom-left', text: 1, perf: 'auto', mode: 'auto', muted: false, talk: true, sink: '' };
 const S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('handspoken') || '{}') };
+if (S.gap === 1.3) S.gap = 0.8;   // old default (never changed by the user): speak 0.5 s sooner, measured equally accurate
 if (TEST) { Object.assign(S, DEFAULTS, { muted: true }); for (const [k, v] of params) if (k in DEFAULTS) S[k] = typeof DEFAULTS[k] === 'number' ? +v : typeof DEFAULTS[k] === 'boolean' ? v === '1' : v; }
 const save = () => { if (!TEST) localStorage.setItem('handspoken', JSON.stringify(S)); };
 // Turkish only for now (TİD). Other languages come back once Turkish is solid.
@@ -91,11 +94,11 @@ async function start(src) {
       : e.name === 'InsecureError' ? 'Kamera için sayfanın güvenli (https) adresten açılması gerekir.'
       : e.name === 'NotReadableError' ? 'Kamera başka bir uygulamada açık. O uygulamayı kapatıp tekrar dene.'
       : 'Kamera açılamadı: ' + e.message;
-    $('setup').hidden = false; renderSetup().busy(false); ob.last(); ob.error(msg);
+    $('setup').hidden = false; renderSetup().busy(false); ob.last(); ob.error(msg); stopTrace ??= startTrace(document.body);
     SV.error = msg; log('error', { msg });
     return;
   }
-  $('setup').hidden = true; $('live').hidden = false;
+  $('setup').hidden = true; $('live').hidden = false; stopTrace?.(); stopTrace = null;
   applyLiveSettings();
   setStatus('El takibi hazırlanıyor…', 'warn'); showLoad(early?.progress || 0);
   try { await loadModels(); }
@@ -130,6 +133,7 @@ function preload() {
       ...(params.has('hconf') ? { handConf: +params.get('hconf') } : {}),
       ...(params.get('hand') === 'lite' ? { handModel: 'models/hand_landmarker_lite.task' } : {}),
       poseWorker: params.get('posew') === '1',
+      zoom: params.get('zoom') !== '0', ...(params.has('zconf') ? { zoomConf: +params.get('zconf') } : {}),
       onProgress: f => { early.progress = f; showLoad(f); } }); return v; }),
     // recognition models load straight into the background worker (?recworker=0: on the page, for debugging)
     rec: swDone.then(() => params.get('recworker') === '0' ? null
@@ -162,6 +166,12 @@ async function loadModels() {
   await Promise.race([vision.poseReady, new Promise(r => setTimeout(r, 2500))]);
   // hands are tracked from here on: start drawing the points while the rest finishes
   running = true; loop();
+  // once: tell a new user that 6 signs made once lift recognition to their own hands (unseen signers 91 -> 96.5%)
+  if (!TEST && !localStorage.getItem('handspoken.calibHint')) setTimeout(() => {
+    if (mine.length || !running) return;
+    localStorage.setItem('handspoken.calibHint', '1');
+    toast('İpucu: “İşaretlerim → Ayarla” ile 6 işareti bir kez yap; tanıma senin eline uyar.');
+  }, 15000);
   setStatus('Ellerin görünüyor. İşaret okuma hazırlanıyor…', 'warn');
   const [lmJ, wms, sp] = await pre.models;
   const client = await pre.rec;
@@ -242,6 +252,41 @@ function loop() {
   next(step);
 }
 
+// ---------------- bad camera: notice it and switch to the bad-camera setup ----------------
+// Dark / low-resolution / blurry video loses hands. Measured on 300 such clips: default setup 8% right, bad-camera
+// setup (hand tracker confidence .15 + model trained on degraded video) 20%; on good cameras that setup costs 7 points,
+// so it is switched on only when this camera is clearly bad: hands found in < 55% of frames where the body's wrists
+// are up in view, or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
+const BADCAM = params.get('badcam') ?? '0';   // off until its A/B is in (runs14 uses ?badcam=auto)
+const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
+function watchCamera(src, det, now) {
+  if (cam.on || BADCAM === '0' || !recognizer) return;
+  if (BADCAM === '1') return badCameraMode('forced');
+  if (!cam.t0) cam.t0 = now;
+  const P = det.poseRaw;
+  if (P && [15, 16].some(i => (P[i]?.visibility ?? 0) > 0.6 && P[i].y < 0.95)) { cam.armF++; if (det.hands.length) cam.armHand++; }
+  if (now - cam.lastLuma > 1000) {   // brightness: a 16x12 copy once a second
+    cam.lastLuma = now;
+    const c = cam.lumaC ||= Object.assign(document.createElement('canvas'), { width: 16, height: 12 });
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, 16, 12);
+    const d = g.getImageData(0, 0, 16, 12).data; let l = 0;
+    for (let i = 0; i < d.length; i += 4) l += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    cam.lumaSum += l / 192; cam.lumaN++;
+  }
+  if (now - cam.t0 < 10000) return;
+  const handRate = cam.armF >= 60 ? cam.armHand / cam.armF : 1, luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 128;
+  log('camcheck', { handRate: +handRate.toFixed(2), arm: cam.armF, luma: Math.round(luma) });
+  if (handRate < 0.55 || luma < 40) badCameraMode(handRate < 0.55 ? 'hands' : 'dark');
+  else Object.assign(cam, { t0: now, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0 });   // keep watching (light can change)
+}
+function badCameraMode(why) {
+  cam.on = true; SV.badcam = why;
+  vision.setHandConf(0.15);
+  recognizer.setWordModel?.('models/words_tr_harsh.json');
+  if (why !== 'forced') toast('Görüntü zayıf. Zor koşullar için tanıma ayarlandı.');
+  log('badcam', { why });
+}
+
 const MAXFPS = +(params.get('maxfps') || 0), LOWQ = +(params.get('lowq') || 0);
 let lastDetectT = 0, lowqCanvas = null;
 function tick(video) {
@@ -260,6 +305,7 @@ function tick(video) {
   }
   const det = vision.detect(src, now);
   SV.stats.frames++;
+  watchCamera(src, det, now);
   if (det.hands.length) SV.stats.handFrames = (SV.stats.handFrames || 0) + 1;
   emaMs = emaMs ? 0.9 * emaMs + 0.1 * det.ms : det.ms;
   SV.stats.ms = emaMs;
@@ -673,7 +719,7 @@ if (TEST) { $('setup').hidden = true; start({ kind: params.get('src') === 'file'
 else if (params.has('basla') || (params.has('yeni') && S.voice)) {   // came from the start page: choices are made, go straight to the camera
   $('setup').hidden = true; start({ kind: 'camera' });
 }
-else { $('setup').hidden = false; renderSetup(); }
+else { $('setup').hidden = false; renderSetup(); stopTrace = startTrace(document.body); }
 
 // ======================================================================
 // "DENE": random sign/letter challenges with a real demo, for people trying it for the first time

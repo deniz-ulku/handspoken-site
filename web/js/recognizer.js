@@ -17,7 +17,7 @@ export const DEFAULTS = {
   minSeg: 0.35, maxSeg: 2.6,
   spellGap: 0.9,           // hands down this long after the last letter => spelled word complete
   spellTimeout: 3.0,       // hands still up but no new letter this long => spelled word complete
-  sentenceGap: 1.3,        // seconds with hands down => sentence complete
+  sentenceGap: 0.8,        // seconds with hands down => sentence complete (1.3 -> 0.8: spoken 0.5 s sooner, same accuracy on 250 real sentences)
   timeSmooth: true,        // hand-speed smoothing and frame-count rules by time (same behaviour at 12/15/30 fps)
   letterSmooth: 0,         // seconds: time constant for averaging letter probabilities over frames (0 = off)
   interp: false,           // low frame rates: interpolate between frames when building the word model input
@@ -28,6 +28,7 @@ export const DEFAULTS = {
   splitAbove: 1.5,         // seconds: motion longer than this is tried as 2+ signs
   splitMin: 0.45, splitMax: 2.4,   // allowed sign length when splitting
   splitBonus: 0.3,         // log-probability bonus per sign (higher = more willing to split)
+  stream: true, streamAt: 1.6, streamEvery: 0.6, streamLag: 0.3,   // continuous signing: say finished signs while signing goes on
   splitMaxSeg: 6.0,        // with splitting, motion can run this long before it is cut (it is split afterwards)
   splitConf: 0.5,          // a piece of split motion must be at least this sure to be said
   splitCuts: 6, splitFast: true,   // split search budget: candidate cut points; quick single model runs while searching
@@ -253,12 +254,32 @@ export class Recognizer {
       // pause inside continuous signing => cut here
       if (fr.speed < o.pauseSpeed) { this.seg.pauseStart ??= t; } else this.seg.pauseStart = null;
       const dur = t - this.seg.t0;
+      if (o.split && o.stream && this.wm && !o.teach && dur > o.streamAt && t - (this.seg.lastTry ?? -1e9) >= o.streamEvery
+          && !(o.mode === 'auto' && this.seg.letters >= 3)) this.streamCommit(t);
       if ((this.seg.pauseStart !== null && t - this.seg.pauseStart >= o.segGap && this.seg.moved && dur >= o.minSeg + o.segGap) || dur > (o.split ? o.splitMaxSeg : o.maxSeg)) {
         this.closeSegment(t, true);
       }
     } else if (this.seg && t - this.seg.lastActive >= o.segGap) {
       this.closeSegment(t, false);
     }
+  }
+
+  /** continuous signing without a pause: say the signs already finished now (not when the hands finally stop).
+   *  The motion so far is split; every piece but the last (still being signed) is committed. */
+  streamCommit(t) {
+    const sg = this.seg; sg.lastTry = t;
+    const pieces = this.split(sg.t0, t);
+    if (pieces.length < 2) return;
+    const done = pieces.slice(0, -1).filter(pc => t - pc.t1 >= this.o.streamLag);
+    if (!done.length) return;
+    this.dropSegLetters(sg.letters); sg.letters = 0;
+    for (const pc of done) {
+      this.emit('wordCandidate', { ...pc.res, t0: pc.t0, t1: pc.t1, letters: 0, split: true, stream: true });
+      if (this.accept(pc.res) && pc.res.conf >= this.o.splitConf && pc.res.label.length > 1) this.emitWord(pc.res, { t0: pc.t0, letters: 0 }, t);
+    }
+    const last = done.at(-1);
+    sg.t0 = last.t1;
+    this.prevSeg = null;   // the open remainder must not be merged back into a word already said
   }
 
   closeSegment(t, continuing) {

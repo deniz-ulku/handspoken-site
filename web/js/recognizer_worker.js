@@ -23,5 +23,9 @@ self.onmessage = async ({ data }) => {
     catch (e) { self.postMessage({ type: 'ev', ev: 'error', d: { message: String(e?.message || e), stack: String(e?.stack || '').slice(0, 600) } }); }
     finally { self.postMessage({ type: 'done', ms: performance.now() - t0 }); }
   } else if (data.type === 'set') { if (rec) rec.set(data.opts); else Object.assign(pending.opts, data.opts); }
+  else if (data.type === 'wordModel') {   // bad camera: swap to the model trained on dark/blurry/low-res video
+    try { const m = await Model.load(data.url); if (rec) { rec.wm = m; rec.T = m.meta?.T || 24; } self.postMessage({ type: 'ev', ev: 'wordModel', d: { ok: true } }); }
+    catch (e) { self.postMessage({ type: 'ev', ev: 'wordModel', d: { ok: false, message: String(e?.message || e) } }); }
+  }
   else if (data.type === 'personal') { if (rec) rec.setPersonal(data.list); else pending.personal = data.list; }
 };

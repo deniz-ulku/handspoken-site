@@ -290,7 +290,7 @@ a { color: var(--accent); }
 .loadbar i { display: block; height: 100%; width: calc(var(--p, 0) * 100%); background: #d6b07a; transition: width .25s ease-out; }
 
 /* ---------- entry (web/index.html #setup): one fixed screen, same as the start page ---------- */
-.entry { height: 100vh; height: 100dvh; overflow: hidden; display: grid; grid-template-columns: minmax(0, 60fr) minmax(0, 40fr); gap: clamp(14px, 1.4vw, 22px); padding: clamp(14px, 1.4vw, 22px); }
+.entry { position: relative; z-index: 1; height: 100vh; height: 100dvh; overflow: hidden; display: grid; grid-template-columns: minmax(0, 60fr) minmax(0, 40fr); gap: clamp(14px, 1.4vw, 22px); padding: clamp(14px, 1.4vw, 22px); }
 .entry__art { position: relative; margin: 0; min-height: 0; border-radius: 22px; overflow: hidden; background: #0d0a08; box-shadow: inset 0 0 0 1px rgba(255,240,220,.06); }
 .entry__art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 40%; }
 .entry__art::after { content: ""; position: absolute; inset: 0; background: radial-gradient(120% 90% at 50% 40%, transparent 55%, rgba(0,0,0,.45)); }

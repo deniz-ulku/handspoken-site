@@ -4,11 +4,11 @@ import { FilesetResolver, HandLandmarker, PoseLandmarker } from '../vendor/media
 const base = new URL('..', import.meta.url).href;
 
 export class Vision {
-  constructor() { this.hand = null; this.pose = null; this.lastTs = -1; this.frame = 0; this.poseEvery = 1; this.lastPose = null; this.delegate = 'GPU'; }
+  constructor() { this.hand = null; this.pose = null; this.lastTs = -1; this.frame = 0; this.poseEvery = 1; this.lastPose = null; this.delegate = 'GPU'; this.zoomN = 0; }
 
   /** Resolves as soon as HAND tracking works (points can be drawn). Body tracking finishes in the background:
    *  await this.poseReady for it. onProgress(fraction 0..1) covers the downloads up to the hand points. */
-  async init({ usePose = true, preferGPU = true, handConf = 0.4, handModel = 'models/hand_landmarker.task', poseWorker = false, onStatus = () => {}, onProgress = () => {} } = {}) {
+  async init({ usePose = true, preferGPU = true, handConf = 0.4, zoom = false, zoomConf = 0.15, handModel = 'models/hand_landmarker.task', poseWorker = false, onStatus = () => {}, onProgress = () => {} } = {}) {
     onStatus('El takibi yükleniyor');
     // download in priority order: tracker engine + hand model first (needed for the points), body model alongside
     // bytes counted are decompressed: the engine is 14.9 MB unpacked but ~4.1 MB on the wire, the hand model 7.8 MB both ways
@@ -44,11 +44,23 @@ export class Vision {
         .catch(e => console.warn('pose unavailable', e));
     await warmP; this.warm(this.hand);
     onProgress(1);
+    // bad cameras: a small/dark/blurred hand the tracker misses is searched again in a zoomed crop around the body's
+    // wrist (second tracker, single images). Loads in the background; costs time only on frames with a hand missing.
+    if (zoom) this.zoomReady = HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { ...asset(handBuf, handModel), delegate }, runningMode: 'IMAGE', numHands: 1,
+      minHandDetectionConfidence: zoomConf, minHandPresenceConfidence: zoomConf,
+    }).then(t => { try { if (this.warmImg) t.detect(this.warmImg); } catch { } this.zoomTask = t; }).catch(e => console.warn('zoom tracker unavailable', e));
     this.mkHandFrom = (buf, path) => HandLandmarker.createFromOptions(fileset, {
       baseOptions: { ...asset(buf, path), delegate: this.delegate }, runningMode: 'VIDEO', numHands: 2,
       minHandDetectionConfidence: handConf, minHandPresenceConfidence: handConf, minTrackingConfidence: handConf,
     });
 
+  }
+
+  /** lower the hand tracker's confidence while running (bad camera: dark, blurry, small hands) */
+  setHandConf(c) {
+    try { this.hand?.setOptions({ minHandDetectionConfidence: c, minHandPresenceConfidence: c, minTrackingConfidence: c }); this.handConf = c; return true; }
+    catch (e) { console.warn('setHandConf failed', e); return false; }
   }
 
   warm(task) {
@@ -90,6 +102,36 @@ export class Vision {
     });
   }
 
+  /** For each body wrist without a tracked hand: crop around where the hand is (beyond the wrist, along the forearm),
+   *  enlarge it, find the hand there and map its points back to the full frame. Returns how many hands were added. */
+  zoomHands(src, W, H, a, hands, P) {
+    const sh = Math.hypot((P[11].x - P[12].x) * W, (P[11].y - P[12].y) * H);
+    if (!(sh > 8)) return 0;
+    const c = this.zoomCanvas ||= Object.assign(document.createElement('canvas'), { width: 224, height: 224 });
+    const g = c.getContext('2d', { willReadFrequently: false });
+    let added = 0;
+    for (const [wi, ei] of [[15, 13], [16, 14]]) {
+      if (hands.length >= 2) break;
+      const wr = P[wi], el = P[ei];
+      if ((wr.visibility ?? 1) < 0.3) continue;
+      const cx = (wr.x + 0.35 * (wr.x - el.x)) * W, cy = (wr.y + 0.35 * (wr.y - el.y)) * H;
+      if (cx < -0.1 * W || cx > 1.1 * W || cy < -0.1 * H || cy > 1.1 * H) continue;
+      if (hands.some(h2 => Math.hypot(h2.raw[0].x * W - cx, h2.raw[0].y * H - cy) < 0.6 * sh)) continue;
+      const S = Math.max(40, sh), x0 = cx - S / 2, y0 = cy - S / 2;
+      g.fillStyle = '#000'; g.fillRect(0, 0, 224, 224);
+      g.drawImage(src, x0, y0, S, S, 0, 0, 224, 224);
+      let r; try { r = this.zoomTask.detect(c); } catch { continue; }
+      const lm = r.landmarks?.[0]; if (!lm) continue;
+      const raw = lm.map(q => ({ x: (x0 + q.x * S) / W, y: (y0 + q.y * S) / H, z: q.z * S / W }));
+      if (hands.some(h2 => Math.hypot((h2.raw[0].x - raw[0].x) * W, (h2.raw[0].y - raw[0].y) * H) < 0.4 * sh)) continue;
+      hands.push({ lm: raw.map(q => [q.x * a, q.y, q.z * a]), raw, zoom: true,
+        label: r.handednesses?.[0]?.[0]?.categoryName ?? r.handedness?.[0]?.[0]?.categoryName ?? '',
+        score: r.handednesses?.[0]?.[0]?.score ?? 1 });
+      added++;
+    }
+    return added;
+  }
+
   /** Detect on a video/canvas/image element. Returns landmarks in square units (x,z scaled by w/h). */
   detect(src, tsMs) {
     if (tsMs <= this.lastTs) tsMs = this.lastTs + 1;
@@ -124,8 +166,16 @@ export class Vision {
       this.lastPose = pose; this.lastPoseRaw = poseRaw;
       poseMs = performance.now() - t1;
     }
+    let zoomed = 0;
+    if (this.zoomTask && hands.length < 2 && poseRaw && !this.zoomOff) {
+      const z0 = performance.now();
+      zoomed = this.zoomHands(src, w, h, a, hands, poseRaw);
+      // a slow device: if the extra search costs more than ~25 ms on average, stop doing it (tracking speed comes first)
+      this.zoomMs = 0.9 * (this.zoomMs ?? 0) + 0.1 * (performance.now() - z0);
+      if (++this.zoomN > 30 && this.zoomMs > 25) { this.zoomOff = true; console.warn('wrist zoom off: too slow here', this.zoomMs.toFixed(1), 'ms'); }
+    }
     this.frame++;
-    return { hands, pose, poseRaw, w, h, ms: performance.now() - t0, handMs: t1 - t0, poseMs };
+    return { hands, pose, poseRaw, w, h, ms: performance.now() - t0, handMs: t1 - t0, poseMs, zoomed };
   }
 
   close() { this.hand?.close(); this.pose?.close(); this.poseW?.terminate(); }
