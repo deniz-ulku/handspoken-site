@@ -129,7 +129,10 @@ function preload() {
     await new Promise(res => { navigator.serviceWorker.addEventListener('controllerchange', res, { once: true }); setTimeout(res, 90000); });
   })();
   Object.assign(early, {
-    vision: swDone.then(async () => { const v = new Vision(); v.simFail = +(params.get('nohand') || 0); await v.init({ usePose: true, preferGPU: params.get('gpu') !== '0',
+    vision: swDone.then(async () => { const v = new Vision(); v.simFail = +(params.get('nohand') || 0);
+      // Android Chrome: some phones' GPUs (seen on a Galaxy Z Fold 7) give the hand tracker blank camera frames when it
+      // reads the <video> directly; a canvas copy avoids that. Start there; the watcher can still move to the CPU.
+      if (params.get('canvas') === '1' || (params.get('canvas') !== '0' && /Android/i.test(navigator.userAgent))) { v.handViaCanvas = true; v.fbStep = 1; } await v.init({ usePose: true, preferGPU: params.get('gpu') !== '0',
       ...(params.has('hconf') ? { handConf: +params.get('hconf') } : {}),
       ...(params.get('hand') === 'lite' ? { handModel: 'models/hand_landmarker_lite.task' } : {}),
       poseWorker: params.get('posew') === '1',
@@ -260,12 +263,21 @@ const BADCAM = params.get('badcam') ?? '0';   // off until its A/B is in (runs14
 const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
 // hands never found while the arms are clearly raised => the tracker itself is broken on this device: try fallbacks
 const handWatch = { arm: 0, hand: 0, busy: false, done: false };
+// ?diag=1: one line of tracking facts on screen (for a phone screenshot when tracking fails there)
+const DIAG = params.get('diag') === '1';
+let diagN = 0, diagH = 0, diagP = 0, diagEl = null;
+function showDiag() {
+  diagEl ||= Object.assign(document.body.appendChild(document.createElement('div')), { className: 'diag' });
+  const v = vision, n = Math.max(1, diagN);
+  diagEl.textContent = `${v.delegate}${v.handViaCanvas ? ' canvas' : ''} · el ${Math.round(100 * diagH / n)}% · beden ${Math.round(100 * diagP / n)}% · ${SV.stats.fps.toFixed(0)} fps · el ${(SV.stats.handMs || 0).toFixed(0)} ms · adım ${v.fbStep || 0} · ${$('video').videoWidth}x${$('video').videoHeight}`;
+  diagN = diagH = diagP = 0;
+}
 function watchHands(det) {
   if (handWatch.done || handWatch.busy) return;
   const P = det.poseRaw;
   if (!(P && [[15, 13], [16, 14]].some(([w, e]) => (P[w]?.visibility ?? 0) > 0.7 && P[w].y < P[e].y && P[w].y < 0.9))) return;
   handWatch.arm++; if (det.hands.length) handWatch.hand++;
-  if (handWatch.arm < 45) return;
+  if (handWatch.arm < 30) return;
   if (handWatch.hand > 1) { handWatch.done = true; return; }   // tracking works here
   handWatch.busy = true;
   vision.handFallback().then(step => {
@@ -362,7 +374,8 @@ function tick(video) {
   const t3 = performance.now();
   SV.stats.recMs = 0.9 * (SV.stats.recMs || 0) + 0.1 * (t2 - t1); SV.stats.drawMs = 0.9 * (SV.stats.drawMs || 0) + 0.1 * (t3 - t2);
   SV.stats.recMax = Math.max(SV.stats.recMax || 0, t2 - t1); if (recognizer?.worker) { SV.stats.workerMs = recognizer.ms; SV.stats.dropped = recognizer.dropped; }
-  fpsN++; if (now - fpsT > 1000) { SV.stats.fps = fpsN * 1000 / (now - fpsT); fpsN = 0; fpsT = now; }
+  fpsN++; if (now - fpsT > 1000) { SV.stats.fps = fpsN * 1000 / (now - fpsT); fpsN = 0; fpsT = now; if (DIAG) showDiag(); }
+  if (DIAG) { diagN++; if (det.hands.length) diagH++; if (det.poseRaw) diagP++; }
   lastFrameT = now;
 }
 
