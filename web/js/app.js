@@ -267,7 +267,7 @@ function loop() {
 // Dark / low-resolution / blurry video loses hands. Measured on 300 such clips: default setup 8% right, bad-camera
 // setup (hand tracker confidence .15 + model trained on degraded video) 20%; on good cameras that setup costs 7 points,
 // so it is switched on only when this camera is clearly bad: hands found in < 75% of frames where an arm is raised (good cameras: 90-100%, bad: 15-86%), or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
-const BADCAM = params.get('badcam') ?? '0';   // off until its A/B is in (runs14 uses ?badcam=auto)
+const BADCAM = params.get('badcam') ?? 'auto';   // runs28: bad webcams 1.7 -> 15.0%, good cameras 80.5 -> 81.3% (?badcam=0 turns it off)
 const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
 // hands never found while the arms are clearly raised => the tracker itself is broken on this device: try fallbacks
 const handWatch = { arm: 0, hand: 0, busy: false, done: false };

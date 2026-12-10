@@ -6,7 +6,7 @@ import { FeatureStream, buildWindow, mirrorWindow, fillHandGaps } from './wordse
 export const DEFAULTS = {
   mode: 'auto',            // 'auto' | 'words' | 'letters'
   letterHold: 0.25,        // seconds a letter must be held steady (while spelling)
-  firstLetterHold: 0.4,    // first letter of a spelled word
+  firstLetterHold: 0.6,    // first letter of a spelled word
   letterConf: 0.55,
   letterSwitchFrames: 3,   // frames another letter must win in a row to replace the held one (1 = old behaviour)
   letterMaxSpeed: 2.2,     // palm-sizes per second; faster = moving, not spelling
