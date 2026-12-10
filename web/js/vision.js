@@ -1,0 +1,151 @@
+// MediaPipe hand + pose tracking, fully local (models + wasm are bundled with the app).
+import { FilesetResolver, HandLandmarker, PoseLandmarker } from '../vendor/mediapipe/vision_bundle.mjs';
+
+const base = new URL('..', import.meta.url).href;
+
+export class Vision {
+  constructor() { this.hand = null; this.pose = null; this.lastTs = -1; this.frame = 0; this.poseEvery = 1; this.lastPose = null; this.delegate = 'GPU'; }
+
+  /** Resolves as soon as HAND tracking works (points can be drawn). Body tracking finishes in the background:
+   *  await this.poseReady for it. onProgress(fraction 0..1) covers the downloads up to the hand points. */
+  async init({ usePose = true, preferGPU = true, handConf = 0.4, handModel = 'models/hand_landmarker.task', poseWorker = false, onStatus = () => {}, onProgress = () => {} } = {}) {
+    onStatus('El takibi yükleniyor');
+    // download in priority order: tracker engine + hand model first (needed for the points), body model alongside
+    // bytes counted are decompressed: the engine is 14.9 MB unpacked but ~4.1 MB on the wire, the hand model 7.8 MB both ways
+    const got = { wasm: 0, hand: 0 };
+    const handSize = handModel.includes('lite') ? 4.4e6 : 7.8e6;
+    const report = () => onProgress(Math.min(0.99, 0.35 * Math.min(1, got.wasm / 14.9e6) + 0.65 * Math.min(1, got.hand / handSize)));
+    const wasmP = download(base + 'vendor/mediapipe/wasm/vision_wasm_internal.wasm', n => { got.wasm = n; report(); });
+    const handP = download(base + handModel, n => { got.hand = n; report(); });
+    const poseP = usePose ? handP.then(() => download(base + 'models/pose_landmarker_lite.task')).catch(() => null) : null;
+    await wasmP.catch(() => null);                     // now in the browser cache: the loader below reuses it
+    const fileset = await FilesetResolver.forVisionTasks(base + 'vendor/mediapipe/wasm');
+    const handBuf = await handP.catch(() => null);
+    const asset = (buf, path) => buf ? { modelAssetBuffer: buf } : { modelAssetPath: base + path };
+    const mkHand = delegate => HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { ...asset(handBuf, handModel), delegate },
+      runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: handConf, minHandPresenceConfidence: handConf, minTrackingConfidence: handConf,
+    });
+    const mkPose = (delegate, buf) => PoseLandmarker.createFromOptions(fileset, {
+      baseOptions: { ...asset(buf, 'models/pose_landmarker_lite.task'), delegate },
+      runningMode: 'VIDEO', numPoses: 1, minPoseDetectionConfidence: 0.4, minTrackingConfidence: 0.4,
+    });
+    let delegate = preferGPU ? 'GPU' : 'CPU';
+    try { this.hand = await mkHand(delegate); }
+    catch (e) { console.warn('GPU delegate failed, using CPU', e); delegate = 'CPU'; this.hand = await mkHand(delegate); }
+    this.delegate = delegate; this.handModel = handModel;
+    // first run compiles the GPU programs (~2 s on this PC, blocks the page): do it now on a picture of a hand, while
+    // the loading bar shows, instead of freezing the live points later. A real hand makes the finger model run too.
+    const warmP = warmImage().then(c => { this.warmImg = c; });
+    const inPage = buf => mkPose(delegate, buf).catch(() => mkPose('CPU', buf)).then(async p => { await warmP; this.warm(p); this.pose = p; });
+    this.poseReady = !usePose ? Promise.resolve()
+      : poseP.then(buf => (poseWorker && buf ? this.startPoseWorker(buf, delegate).catch(e => { console.warn('pose worker failed, body tracking on the page', e); return inPage(buf); }) : inPage(buf)))
+        .catch(e => console.warn('pose unavailable', e));
+    await warmP; this.warm(this.hand);
+    onProgress(1);
+    this.mkHandFrom = (buf, path) => HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { ...asset(buf, path), delegate: this.delegate }, runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: handConf, minHandPresenceConfidence: handConf, minTrackingConfidence: handConf,
+    });
+
+  }
+
+  warm(task) {
+    if (!this.warmImg || !task) return;
+    try { task.detectForVideo(this.warmImg, ++this.lastTs); } catch (e) { console.warn('warm-up failed', e); }
+  }
+
+  /** Swap the hand tracking model while running (slow device => lite model). Tracking continues with the old model
+   *  until the new one is ready. Resolves true when switched. */
+  async switchHandModel(path) {
+    if (this.switching || this.handModel === path || !this.mkHandFrom) return false;
+    this.switching = true;
+    try {
+      const buf = await download(base + path);
+      const h = await this.mkHandFrom(buf, path);
+      const old = this.hand; this.hand = h; this.handModel = path; old?.close();
+      return true;
+    } catch (e) { console.warn('hand model switch failed', e); return false; }
+    finally { this.switching = false; }
+  }
+
+  /** body tracking in a worker thread: runs in parallel with hand tracking (results arrive a frame later) */
+  startPoseWorker(buf, delegate) {
+    return new Promise((res, rej) => {
+      const w = new Worker(new URL('./pose_worker.js', import.meta.url));
+      const t = setTimeout(() => { w.terminate(); rej(new Error('pose worker timeout')); }, 30000);
+      w.onerror = e => { clearTimeout(t); w.terminate(); rej(e.message || e); };
+      w.onmessage = ({ data }) => {
+        if (data.type === 'ready') { clearTimeout(t); this.poseW = w; this.poseWBusy = false; w.onerror = null; res(); }
+        else if (data.type === 'error' && !this.poseW) { clearTimeout(t); w.terminate(); rej(data.msg); }
+        else if (data.type === 'pose') {
+          this.poseWBusy = false; this.poseWMs = data.ms;
+          const a = this.aspect || 1;
+          this.lastPoseRaw = data.lm ? data.lm.map(p => ({ x: p[0], y: p[1], z: p[2], visibility: p[3] })) : null;
+          this.lastPose = data.lm ? data.lm.map(p => [p[0] * a, p[1], p[2] * a, p[3]]) : null;
+        }
+      };
+      w.postMessage({ type: 'init', bundle: base + 'vendor/mediapipe/vision_bundle.mjs', wasm: base + 'vendor/mediapipe/wasm', buf, delegate });
+    });
+  }
+
+  /** Detect on a video/canvas/image element. Returns landmarks in square units (x,z scaled by w/h). */
+  detect(src, tsMs) {
+    if (tsMs <= this.lastTs) tsMs = this.lastTs + 1;
+    this.lastTs = tsMs;
+    const w = src.videoWidth || src.width, h = src.videoHeight || src.height;
+    const a = w / h;
+    const t0 = performance.now();
+    const rh = this.hand.detectForVideo(src, tsMs);
+    const hands = rh.landmarks.map((lm, k) => ({
+      lm: lm.map(p => [p.x * a, p.y, p.z * a]),
+      raw: lm,
+      label: rh.handednesses?.[k]?.[0]?.categoryName ?? rh.handedness?.[k]?.[0]?.categoryName ?? '',
+      score: rh.handednesses?.[k]?.[0]?.score ?? 1,
+    }));
+    const t1 = performance.now();
+    let pose = this.lastPose, poseRaw = this.lastPoseRaw, poseMs = 0;
+    this.aspect = a;
+    if (this.poseW) {
+      // hand the frame to the body thread (if it is free) and use its latest answer
+      if (!this.poseWBusy && typeof createImageBitmap === 'function') {
+        this.poseWBusy = true;
+        createImageBitmap(src).then(bmp => this.poseW.postMessage({ type: 'frame', bmp, ts: tsMs }, [bmp]))
+          .catch(() => { this.poseWBusy = false; });
+      }
+      poseMs = this.poseWMs || 0;
+    } else if (this.pose && (this.frame % this.poseEvery === 0)) {
+      const rp = this.pose.detectForVideo(src, tsMs);
+      if (rp.landmarks.length) {
+        poseRaw = rp.landmarks[0];
+        pose = poseRaw.map(p => [p.x * a, p.y, p.z * a, p.visibility ?? 1]);
+      } else { pose = null; poseRaw = null; }
+      this.lastPose = pose; this.lastPoseRaw = poseRaw;
+      poseMs = performance.now() - t1;
+    }
+    this.frame++;
+    return { hands, pose, poseRaw, w, h, ms: performance.now() - t0, handMs: t1 - t0, poseMs };
+  }
+
+  close() { this.hand?.close(); this.pose?.close(); this.poseW?.terminate(); }
+}
+
+/** a small picture with a hand in it (the app's own entry render), for warming up the trackers */
+async function warmImage() {
+  try {
+    const bmp = await createImageBitmap(await (await fetch(base + 'media/entry.jpg')).blob(), { resizeWidth: 320, resizeHeight: 266 });
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0); return c;
+  } catch { return null; }
+}
+
+/** fetch a file as bytes, reporting bytes received so far */
+async function download(url, onBytes = () => {}) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('download failed ' + url);
+  if (!r.body?.getReader) { const b = new Uint8Array(await r.arrayBuffer()); onBytes(b.length); return b; }
+  const rd = r.body.getReader(), parts = []; let n = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; onBytes(n); }
+  const out = new Uint8Array(n); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}

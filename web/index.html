@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0907">
+<meta name="description" content="Kameranın önünde işaret yap, sesin duyulsun. İnternetsiz çalışır.">
+<title>İşaret dilini sese çevir</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/onboard.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<!-- ============ SETUP: same step-by-step menu as the start page ============ -->
+<main id="setup" class="entry" hidden>
+  <figure class="entry__art" aria-hidden="true"><img src="media/entry.jpg" alt="" decoding="async"></figure>
+  <section class="entry__panel" aria-labelledby="entryTitle">
+    <h1 class="entry__title" id="entryTitle">Ellerin <em>konuşsun</em></h1>
+    <p class="entry__lede" id="entryLede">Kameranın önünde işaretle. Söylediğin Türkçe yazıya ve sese dönüşür.</p>
+    <div class="entry__ob" id="ob"></div>
+    <p class="entry__alt"><label class="entry__file">Kamera yerine video dosyası kullan<input type="file" id="fileInput" accept="video/*" hidden></label></p>
+    <p class="entry__fine">Görüntün bu cihazda işlenir, hiçbir yere gönderilmez</p>
+  </section>
+</main>
+
+<!-- ============ LIVE ============ -->
+<main id="live" class="live" hidden>
+  <section class="stage" id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+
+    <div class="status" id="status" aria-live="polite"><span class="dot"></span><span id="statusText">Başlıyor</span></div>
+
+    <div class="spell" id="spell" aria-live="polite" hidden>
+      <div class="spell-letters" id="spellLetters"></div>
+      <div class="spell-now"><span id="spellNow"></span><i id="spellHold"></i></div>
+    </div>
+
+    <div class="remote" id="remote" hidden>
+      <video id="remoteVideo" playsinline autoplay></video>
+      <p class="remote-name" id="remoteName"></p>
+      <p class="remote-cap" id="remoteCap" aria-live="polite"></p>
+    </div>
+    <div class="callbar" id="callbar" hidden>
+      <span class="callbar-dot"></span><span id="callState">Görüşme</span>
+      <button class="btn small" id="callCopy" type="button">Bağlantıyı kopyala</button>
+      <button class="btn small" id="callShare" type="button" hidden>Paylaş</button>
+      <button class="btn small danger" id="callEnd" type="button">Bitir</button>
+    </div>
+
+    <div class="loadbar" id="loadBar" hidden aria-hidden="true"><i></i></div>
+    <div class="practice" id="practice" hidden></div>
+
+    <div class="ribbon" id="ribbon">
+      <p class="ribbon-text" id="ribbonText" aria-live="polite"><span class="placeholder">İşaret yapmaya başla. Söylediklerin burada görünür.</span></p>
+      <p class="ribbon-gloss" id="ribbonGloss"></p>
+    </div>
+  </section>
+
+  <aside class="talk" id="talk" aria-label="Sohbet">
+    <header class="talk-head">
+      <h2>Sohbet</h2>
+      <button class="icon-btn" id="talkClose" aria-label="Sohbeti gizle">×</button>
+    </header>
+    <ol class="talk-list" id="talkList"><li class="talk-empty" id="talkEmpty">İşaretle söylediklerin burada adınla birlikte görünür. Altyazıyı açarsan başkalarının söyledikleri de adlarıyla görünür.</li></ol>
+    <p class="talk-interim" id="talkInterim"></p>
+    <footer class="talk-foot">
+      <button class="btn small" id="capBtn">Diğerlerini yazıya dök</button>
+    </footer>
+  </aside>
+
+  <nav class="bar" aria-label="Kontroller">
+    <div class="seg" role="radiogroup" aria-label="Tanıma modu">
+      <button role="radio" data-mode="auto" aria-checked="true">İşaret + harf</button>
+      <button role="radio" data-mode="words" aria-checked="false">İşaret</button>
+      <button role="radio" data-mode="letters" aria-checked="false">Harf</button>
+    </div>
+    <div class="bar-actions">
+      <button class="btn accent" id="practiceBtn" aria-pressed="false" title="Rastgele bir işaret ya da harf dene">Dene</button>
+      <button class="btn" id="undoBtn" title="Son kelimeyi ya da harfi sil">Geri al</button>
+      <button class="btn" id="sayBtn" title="Cümleyi şimdi seslendir">Şimdi söyle</button>
+      <button class="btn" id="muteBtn" aria-pressed="false">Ses açık</button>
+      <button class="btn" id="talkBtn" aria-pressed="true">Sohbet</button>
+      <button class="btn" id="callBtn">Görüşme</button>
+      <button class="btn" id="settingsBtn">Ayarlar</button>
+    </div>
+  </nav>
+</main>
+
+<!-- ============ DIALOGS ============ -->
+<dialog id="settingsDlg" class="dlg">
+  <form method="dialog">
+    <h2>Ayarlar</h2>
+    <div class="fields">
+      <label>Ses <select id="setVoice"></select></label>
+      <label id="sinkWrap">Ses çıkışı <select id="setSink"></select>
+        <span class="hint small">Varsayılan: hoparlör. Görüşmedeki herkes sesi senin mikrofonundan duyar.</span></label>
+      <label>Adın <input id="setName" class="text" type="text" maxlength="40"></label>
+      <label>Konuştuğun kişilerin adları <input id="setNames" class="text" type="text" placeholder="Ayşe, Mehmet, Zeynep"></label>
+      <label>Harf hızı
+        <input id="setHold" type="range" min="0.18" max="0.7" step="0.02">
+        <span class="range-ends"><span>Hızlı</span><span>Yavaş</span></span>
+      </label>
+      <label>Konuşmadan önce bekleme
+        <input id="setGap" type="range" min="0.6" max="3" step="0.1">
+        <span class="range-ends"><span>Kısa</span><span>Uzun</span></span>
+      </label>
+      <label>Ne zaman konuşsun
+        <select id="setSpeakMode"><option value="sentence">Durduğumda (bütün cümle)</option><option value="word">Her kelimeden sonra</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="setAuto"> Harf hatalarını düzelt (COCUK → çocuk)</label>
+      <label class="check"><input type="checkbox" id="setSkel"> El takip çizgilerini göster</label>
+      <label>Görüşme kamerasında yazı
+        <select id="setCorner"><option value="bottom-left">Sol alt</option><option value="bottom-right">Sağ alt</option><option value="top-left">Sol üst</option><option value="top-right">Sağ üst</option><option value="off">Gizli</option></select>
+      </label>
+      <label>Yazı boyutu <input id="setText" type="range" min="0.8" max="1.8" step="0.1"></label>
+      <label>Bu cihazda hız
+        <select id="setPerf"><option value="auto">Otomatik</option><option value="low">Eski telefon (daha hızlı, daha az hassas)</option><option value="high">En iyi kalite</option></select>
+      </label>
+    </div>
+    <p class="credits">Ses: <a href="https://huggingface.co/ozgurguler/ahenk-cep-tr" target="_blank" rel="noopener">Ahenk Cep</a> (Özgür Güler, CC BY 4.0). Bu ses yapaydır, gerçek bir kişiye ait değildir. İşaret verisi: AUTSL.</p>
+    <div class="dlg-actions"><button class="btn primary" value="ok">Tamam</button></div>
+  </form>
+</dialog>
+
+<dialog id="capDlg" class="dlg">
+  <form method="dialog">
+    <h2>Diğerlerini yazıya dök</h2>
+    <p class="hint">Seslerin nereden geldiğini seç. Biri “benim adım …” dediğinde ya da adıyla seslenildiğinde adı otomatik olarak alınır. Düzeltmek için sohbetteki bir ada dokun.</p>
+    <div class="fields">
+      <label class="check"><input type="radio" name="capSrc" value="share" checked> Görüşmenin sesi (görüşmenin sekmesini sesiyle paylaş)</label>
+      <label class="check"><input type="radio" name="capSrc" value="mic"> Odadaki bir mikrofon</label>
+      <label id="capMicWrap" hidden>Mikrofon <select id="capMic"></select></label>
+    </div>
+    <div class="dlg-actions">
+      <button class="btn ghost" value="cancel">Vazgeç</button>
+      <button class="btn primary" value="start" id="capStart">Altyazıyı başlat</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="callDlg" class="dlg wide">
+  <form method="dialog">
+    <h2>Görüntülü görüşme</h2>
+    <p class="hint">Hiçbir şey kurman gerekmez. Bir bağlantı oluştur ve karşı tarafa gönder. Bağlantıyı telefonda ya da bilgisayarda açtığında görüşme başlar.</p>
+    <ol class="howto">
+      <li><b>Sen işaretle.</b> Karşı taraf seni görür. Söylediklerini seçtiğin sesle duyar ve yazı olarak okur.</li>
+      <li><b>O konuşsun.</b> Söyledikleri, adıyla birlikte sohbet paneline yazılır.</li>
+    </ol>
+    <label class="check"><input type="checkbox" id="callStt" checked> Kendi konuşmamı da yazıya dök (sesli konuşuyorsan)</label>
+    <div class="dlg-actions">
+      <button class="btn ghost" value="close">Kapat</button>
+      <button class="btn primary" value="room" id="callRoom">Görüşme bağlantısı oluştur</button>
+    </div>
+    <details class="other-apps">
+      <summary>Zoom, Meet veya Teams’te mi görüşüyorsun?</summary>
+      <p class="hint">Sesin hoparlörden okunur ve görüşmedeki herkes onu senin mikrofonundan duyar. Altyazının görünmesi için <b>Görüşme kamerasını aç</b>’a bas, sonra görüşme uygulamasında <i>Ekran paylaş → Pencere</i> ile o pencereyi seç. Başkalarının söyledikleri için <b>Diğerlerini yazıya dök</b>’e bas.</p>
+      <button class="btn" value="open" id="openCallCam">Görüşme kamerasını aç</button>
+    </details>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

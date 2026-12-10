@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>İşaret dilini sese çevir</title>
+<meta name="description" content="Kameranın önünde Türk İşaret Dili ile konuş. İşaretlerin Türkçe cümleye dönüşür ve sesli okunur. İnternet gerekmez, hiçbir şey kurulmaz.">
+<meta name="theme-color" content="#0b0907">
+<link rel="icon" href="../../../web/icons/icon.svg">
+<link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="../../../web/css/onboard.css">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<main class="start">
+  <figure class="stage rise" aria-label="Gerçek bir kayıttan canlandırılmış bir el, Türk İşaret Dili ile SEN NASIL diyor">
+    <video id="film" class="stage__film" muted playsinline preload="auto" poster="media/hands-first.jpg">
+      <source src="media/hands.webm" type="video/webm">
+      <source src="media/hands.mp4" type="video/mp4">
+    </video>
+
+    <!-- the word model's live reading of the same recording, in this browser -->
+    <div class="read" id="read" aria-hidden="true">
+      <p class="read__h"><span>Kelime modeli</span><span class="read__seq"><b data-s="sen">SEN</b><span>→</span><b data-s="nasil">NASIL</b></span></p>
+      <ol class="read__list" id="readList"><li class="read__wait">Kayıt yükleniyor</li></ol>
+    </div>
+
+    <figcaption class="stage__cap" id="cap" aria-live="polite"><span class="stage__live" id="capLive"></span><span id="capText"></span></figcaption>
+    <button class="stage__replay" id="replay" type="button" aria-label="Tekrar oynat" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5a5.5 5.5 0 1 1-5.2 3.7"/><path d="M4.2 3.8v4.4h4.4"/></svg>
+    </button>
+  </figure>
+
+  <section class="panel" aria-labelledby="t">
+    <p class="panel__kicker rise" style="--i:1">Türk İşaret Dili → Türkçe ses</p>
+    <h1 class="panel__title rise" style="--i:2" id="t">Ellerin <em>konuşsun</em></h1>
+    <p class="panel__lede rise" style="--i:3">Kameranın önünde işaretle. Söylediğin Türkçe yazıya ve sese dönüşür. Görüntülü görüşmede de, yüz yüze de.</p>
+    <div class="panel__ob rise" style="--i:4" id="ob"></div>
+    <p class="panel__fine rise" style="--i:5">Hiçbir şey kurulmaz · Tanıma internetsiz, cihazında çalışır</p>
+  </section>
+</main>
+<script type="module" src="site.js"></script>
+</body>
+</html>

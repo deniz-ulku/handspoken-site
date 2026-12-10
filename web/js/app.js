@@ -1,0 +1,580 @@
+import { Vision } from './vision.js';
+import { Model } from './nn.js';
+import { Recognizer } from './recognizer.js';
+import { RecognizerClient } from './recognizer_client.js';
+import { Composer } from './composer.js';
+import { TrSpeller } from './speller_tr.js';
+import { Speaker, PERSONAS, SPOKEN } from './speech.js';
+import { Captions } from './captions.js';
+import { Call, newRoomCode, roomLink } from './call.js';
+import { OutputFeed } from './output.js';
+import { Practice, drawBody } from './practice.js';
+import { SIGNS } from './tr.js';
+import { PointsFilter, HandsFilter } from './smooth.js';
+import { mountOnboard } from './onboard.js';
+
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const TEST = params.has('test');
+
+// ---------------- settings ----------------
+const DEFAULTS = { lang: 'tr', voice: 'woman', name: '', names: '', hold: 0.25, gap: 1.3, speakMode: 'sentence', autocorrect: true, skel: true, corner: 'bottom-left', text: 1, perf: 'auto', mode: 'auto', muted: false, talk: true, sink: '' };
+const S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('handspoken') || '{}') };
+if (TEST) { Object.assign(S, DEFAULTS, { muted: true }); for (const [k, v] of params) if (k in DEFAULTS) S[k] = typeof DEFAULTS[k] === 'number' ? +v : typeof DEFAULTS[k] === 'boolean' ? v === '1' : v; }
+const save = () => { if (!TEST) localStorage.setItem('handspoken', JSON.stringify(S)); };
+// Turkish only for now (TİD). Other languages come back once Turkish is solid.
+S.lang = 'tr';
+const BCP = 'tr-TR';
+const wordText = g => SIGNS[g]?.[0] ?? g;
+
+const SAMPLE = 'Merhaba, bu benim sesim.';
+
+// ---------------- test hooks ----------------
+const SV = window.__sv = { events: [], ready: false, S, stats: { frames: 0, ms: 0, fps: 0 }, error: null };
+const log = (type, d = {}) => { SV.events.push({ type, ...d, at: performance.now() / 1000 }); };
+
+// ---------------- state ----------------
+const speaker = new Speaker();
+let speller, composer, recognizer, vision, output, captions, letterModel, wordModel, wordModelsExtra = [];
+const WORD_MODEL_FILES = 'words_tr_full'; // + words_tr_full2 ensemble measured only +0.3 pt live (noise); try ?words=words_tr_full,words_tr_full2
+let running = false, lastSpoken = null, callWin = null, call = null, myVoice = null;
+const ROOM = (params.get('oda') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+
+// ======================================================================
+// SETUP SCREEN
+// ======================================================================
+// one question at a time, shared with the start page (web/js/onboard.js). Errors (camera blocked...) show on its last step.
+let ob = null;
+function renderSetup() {
+  if (ob) return ob;
+  if (ROOM) $('entryLede').textContent = 'Bir görüntülü görüşmeye davet edildin. Karşı tarafın işaretleri sana sesli okunur ve yazılır.';
+  ob = mountOnboard($('ob'), {
+    kind: ROOM ? 'guest' : 'start',
+    play: v => { speaker.unlock(); speaker.muted = false; speaker.set(BCP, v); return speaker.speak(SAMPLE, { interrupt: true }); },
+    go: a => {
+      Object.assign(S, JSON.parse(localStorage.getItem('handspoken') || '{}')); speaker.unlock(); speaker.set(BCP, S.voice);
+      start({ kind: 'camera', then: a === 'call' ? 'call' : a === 'try' ? 'try' : null });
+    },
+  });
+  return ob;
+}
+$('fileInput').onchange = e => { const f = e.target.files[0]; if (f) start({ kind: 'file', file: f }); };
+
+// ======================================================================
+// START
+// ======================================================================
+async function openCamera() {
+  const video = $('video');
+  const size = S.perf === 'low' ? { width: { ideal: 480 }, height: { ideal: 360 } } : S.perf === 'high' ? { width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 640 }, height: { ideal: 480 } };
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('no camera API'), { name: isSecureContext ? 'NoApiError' : 'InsecureError' });
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', ...size, frameRate: { ideal: 30 } }, audio: false });
+  video.srcObject = stream;
+  await video.play();
+}
+
+async function start(src) {
+  ob?.error(''); ob?.busy(true);
+  const video = $('video');
+  try {
+    if (src.kind === 'file') {
+      video.srcObject = null; video.muted = true;
+      if (src.file) { video.src = URL.createObjectURL(src.file); video.loop = true; await video.play(); }   // (no file: tests feed clips)
+      $('stage').classList.add('no-mirror');
+    } else {
+      await openCamera();
+    }
+  } catch (e) {
+    const msg = e.name === 'NotAllowedError' ? 'Kamera erişimi engellendi. Tarayıcının site ayarlarından kameraya izin verip tekrar dene.'
+      : e.name === 'NotFoundError' ? 'Kamera bulunamadı. Bir kamera bağla ya da bunun yerine video dosyası kullan.'
+      : e.name === 'NoApiError' ? 'Bu tarayıcı kameraya erişemiyor. Sayfayı Safari, Chrome ya da Firefox’ta aç (uygulama içi tarayıcılar kamerayı engelleyebilir).'
+      : e.name === 'InsecureError' ? 'Kamera için sayfanın güvenli (https) adresten açılması gerekir.'
+      : e.name === 'NotReadableError' ? 'Kamera başka bir uygulamada açık. O uygulamayı kapatıp tekrar dene.'
+      : 'Kamera açılamadı: ' + e.message;
+    $('setup').hidden = false; renderSetup().busy(false); ob.last(); ob.error(msg);
+    SV.error = msg; log('error', { msg });
+    return;
+  }
+  $('setup').hidden = true; $('live').hidden = false;
+  applyLiveSettings();
+  setStatus('El takibi hazırlanıyor…', 'warn'); showLoad(early?.progress || 0);
+  try { await loadModels(); }
+  catch (e) { setStatus('Tanıma yüklenemedi: ' + e.message, 'warn'); SV.error = String(e); log('error', { msg: String(e) }); return; }
+  setStatus('Hazır. İşaret yapmaya başla.', 'ok');
+  SV.ready = true; log('ready');
+  setTimeout(() => speaker.warm(), 500);     // the offline voice downloads only now, after recognition
+  if (ROOM) startCall(ROOM);
+  else if (params.has('yeni') || src.then === 'call') { startCall(newRoomCode()).then(() => $('callCopy').focus()); }
+  else if (src.then === 'try') setPractice(true);
+}
+
+// Everything starts downloading the moment the page opens (before the camera is even allowed):
+// hand tracking first, then sign models and body tracking alongside, the voice last.
+let early = null;
+// tests: ?ro={"fillGaps":0.3} overrides recognizer options
+const LETTER_MODEL = `models/${/^[\w-]+$/.test(params.get('lm') || '') ? params.get('lm') : 'tid_letters'}.json`;   // tests: ?lm=other_model
+const REC_OPTS = (() => { try { return JSON.parse(params.get('ro') || '{}'); } catch { return {}; } })();
+function preload() {
+  if (early) return early;
+  const WORD_MODELS = (params.get('words') || WORD_MODEL_FILES).split(',');
+  early = { progress: 0 };
+  navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.type === 'sw-progress' && !SV.ready) { early.progress = e.data.f * 0.95; showLoad(early.progress); } });
+  // if the start page already began the offline download, let it finish instead of downloading the same files twice
+  const swDone = (async () => {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration().catch(() => null);
+    if (!reg || navigator.serviceWorker.controller || !(reg.installing || reg.waiting)) return;
+    await new Promise(res => { navigator.serviceWorker.addEventListener('controllerchange', res, { once: true }); setTimeout(res, 90000); });
+  })();
+  Object.assign(early, {
+    vision: swDone.then(async () => { const v = new Vision(); await v.init({ usePose: true, preferGPU: params.get('gpu') !== '0',
+      ...(params.has('hconf') ? { handConf: +params.get('hconf') } : {}),
+      ...(params.get('hand') === 'lite' ? { handModel: 'models/hand_landmarker_lite.task' } : {}),
+      poseWorker: params.get('posew') === '1',
+      onProgress: f => { early.progress = f; showLoad(f); } }); return v; }),
+    // recognition models load straight into the background worker (?recworker=0: on the page, for debugging)
+    rec: swDone.then(() => params.get('recworker') === '0' ? null
+      : new RecognizerClient({ letters: LETTER_MODEL, words: WORD_MODELS.map(n => `models/${n}.json`) },
+        { mode: S.mode, letterHold: S.hold, sentenceGap: S.gap, ...REC_OPTS }).ready),
+    models: swDone.then(() => Promise.all([
+      params.get('recworker') === '0' ? Model.load(LETTER_MODEL) : null,
+      params.get('recworker') === '0' ? Promise.all(WORD_MODELS.map(n => Model.load(`models/${n}.json`))).catch(() => null) : null,
+      TrSpeller.load('data/words_tr.txt', [], 'data/names_tr.txt'),
+    ])),
+  });
+  early.vision.catch(() => {}); early.models.catch(() => {}); early.rec.catch(() => {});
+  return early;
+}
+preload();
+
+function showLoad(f) {
+  const bar = $('loadBar'); if (!bar) return;
+  if (f >= 1) { bar.hidden = true; return; }
+  if ($('live').hidden) return;
+  bar.hidden = false; bar.style.setProperty('--p', f.toFixed(3));
+  setStatus(`El takibi hazırlanıyor · %${Math.round(f * 100)}`, 'warn');
+}
+
+async function loadModels() {
+  const pre = preload();
+  vision = await pre.vision;
+  if (S.perf === 'low') vision.poseEvery = 2;
+  // body tracking's first run also freezes the page for ~1 s: let it finish first (at most 2.5 s) so the points never stall
+  await Promise.race([vision.poseReady, new Promise(r => setTimeout(r, 2500))]);
+  // hands are tracked from here on: start drawing the points while the rest finishes
+  running = true; loop();
+  setStatus('Ellerin görünüyor. İşaret okuma hazırlanıyor…', 'warn');
+  const [lmJ, wms, sp] = await pre.models;
+  const client = await pre.rec;
+  await vision.poseReady;
+  letterModel = lmJ; wordModel = client ? (client.hasWords || null) : (wms?.[0] || null); wordModelsExtra = wms?.slice(1) || []; speller = sp;
+  speller.setNames([S.name, ...S.names.split(',')]); speller.enabled = S.autocorrect;
+  composer = new Composer({ lang: S.lang, speller });
+  recognizer = client || new Recognizer({ letterModel, wordModel, extraWordModels: wordModelsExtra, opts: { mode: S.mode, letterHold: S.hold, sentenceGap: S.gap, ...REC_OPTS } });
+  wireRecognizer();
+  output = new OutputFeed($('video'));
+  output.name = S.name; applyOutputSettings();
+  SV.recognizer = recognizer; SV.composer = composer;
+  if (!wordModel) toast('Kelime işaretleri henüz yüklenmedi. Harfle yazma çalışıyor.');
+}
+
+// ======================================================================
+// RECOGNITION EVENTS => TEXT + VOICE
+// ======================================================================
+function wireRecognizer() {
+  recognizer.on('letter', d => { if (practice?.heard('letter', d.letter)) celebrate(); composer.pushLetter(d.letter, d.alts); log('letter', d); renderSpell(true); renderRibbon(); });
+  recognizer.on('retractLetter', () => { if (composer.spell) composer.backspace(); log('retract'); renderSpell(); });
+  recognizer.on('spellEnd', () => {
+    const tok = composer.finishSpelling();
+    if (tok) { log('spelled', { text: tok.text, raw: tok.raw }); if (S.speakMode === 'word') say(tok.text); }
+    renderSpell(); renderRibbon();
+  });
+  recognizer.on('word', d => {
+    if (practice?.heard('word', d.word)) celebrate();
+    composer.pushWord(d.word); log('word', { word: d.word, conf: d.conf, top: d.top });
+    if (S.speakMode === 'word') say(wordText(d.word));
+    renderRibbon();
+  });
+  recognizer.on('dropLetters', d => { composer.dropLetters(d.n); log('retract', { n: d.n }); renderSpell(); renderRibbon(); });
+  recognizer.on('replaceWord', d => { composer.replaceLastWord(d.word); log('replace', { word: d.word, conf: d.conf }); renderRibbon(); });
+  recognizer.on('wordCandidate', d => log('candidate', { label: d.label, conf: d.conf, top: d.top, dur: d.t1 - d.t0 }));
+  recognizer.on('sentenceEnd', () => finishSentence());
+  recognizer.on('frame', d => renderLive(d));
+}
+
+function finishSentence() {
+  const res = composer.finalize();
+  if (!res) return;
+  log('sentence', res);
+  lastSpoken = { text: res.text, at: performance.now() };
+  addTalk({ self: true, name: S.name || 'Sen', text: res.text });
+  output?.setText(res.text, '');
+  call?.send({ t: 'line', kind: 'sign', text: res.text });
+  if (S.speakMode === 'sentence') say(res.text);
+  renderRibbon(); renderSpell();
+}
+
+function say(text) {
+  log('speak', { text });
+  if (!S.muted) speaker.speak(text);
+}
+
+// ======================================================================
+// FRAME LOOP
+// ======================================================================
+let skip = 0, emaMs = 0, lastFrameT = 0, fpsT = performance.now(), fpsN = 0;
+// jitter filters: drawing always; recognition uses smoothed body points with ?psmooth=1 (default decided by tests)
+const POSE_SMOOTH = params.get('psmooth') === '1';
+const LITE_HAND = 'models/hand_landmarker_lite.task', AUTO_LITE = params.get('autolite') === '1';
+const poseDrawF = new PointsFilter({ minCutoff: 1.0, beta: 6 }), handDrawF = new HandsFilter({ minCutoff: 1.5, beta: 10, dCutoff: 2 });
+const poseRecF = new PointsFilter({ minCutoff: 1.0, beta: 6 });
+function loop() {
+  const video = $('video');
+  const next = video.requestVideoFrameCallback ? cb => video.requestVideoFrameCallback(cb) : cb => requestAnimationFrame(cb);
+  const step = () => {
+    if (!running) return;
+    try { tick(video); } catch (e) { console.error(e); SV.error = String(e.stack || e); }
+    next(step);
+  };
+  next(step);
+}
+
+const MAXFPS = +(params.get('maxfps') || 0), LOWQ = +(params.get('lowq') || 0);
+let lastDetectT = 0, lowqCanvas = null;
+function tick(video) {
+  if (video.readyState < 2 || !video.videoWidth) return;
+  const now = performance.now();
+  if (output && ((callWin && !callWin.closed) || call?.active)) output.draw();
+  if (skip > 0 && (SV.stats.frames % (skip + 1))) { SV.stats.frames++; return; }
+  // test hooks for weak hardware/cameras: ?maxfps=12 (integrated-GPU frame rates), ?lowq=0.35 (small, blurry image)
+  if (MAXFPS && now - lastDetectT < 1000 / MAXFPS - 3) return;
+  lastDetectT = now;
+  let src = video;
+  if (LOWQ) {
+    const c = lowqCanvas ||= document.createElement('canvas'), w = Math.round(video.videoWidth * LOWQ), h = Math.round(video.videoHeight * LOWQ);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext('2d'); g.filter = 'blur(0.8px)'; g.drawImage(video, 0, 0, w, h); src = c;
+  }
+  const det = vision.detect(src, now);
+  SV.stats.frames++;
+  if (det.hands.length) SV.stats.handFrames = (SV.stats.handFrames || 0) + 1;
+  emaMs = emaMs ? 0.9 * emaMs + 0.1 * det.ms : det.ms;
+  SV.stats.ms = emaMs;
+  SV.stats.handMs = 0.9 * (SV.stats.handMs || det.handMs) + 0.1 * det.handMs;
+  if (det.poseMs) SV.stats.poseMs = 0.9 * (SV.stats.poseMs || det.poseMs) + 0.1 * det.poseMs;
+  // adapt to slow devices
+  // hand tracking too slow for smooth tracking (>45 ms) => lighter hand model (loads in the background, no pause)
+  if (AUTO_LITE && S.perf !== 'high' && vision.handModel !== LITE_HAND && !vision.switching && SV.stats.frames > 45 && SV.stats.handMs > 45) {
+    vision.switchHandModel(LITE_HAND).then(ok => { if (ok) { SV.stats.handMs = 0; log('handModel', { model: 'lite' }); } });
+  }
+  if (S.perf === 'auto') {
+    vision.poseEvery = emaMs > 80 ? 3 : emaMs > 45 ? 2 : 1;   // the body moves slowly; hands are tracked every frame
+    skip = emaMs > 110 ? 1 : 0;
+  }
+  const t1 = performance.now();
+  // body points shake on phone cameras; hand positions are measured relative to the shoulders, so they shake too
+  if (POSE_SMOOTH && det.pose) det.pose = poseRecF.filter(det.pose, now / 1000);
+  if (recognizer) recognizer.push(det, now / 1000);
+  const t2 = performance.now();
+  // the video already shows a newer frame than the one just analysed: draw the dots that much ahead (= no visible lag)
+  const lead = Math.min(0.15, (performance.now() - now) / 1000);
+  drawOverlay({ ...det, poseRaw: poseDrawF.filter(det.poseRaw, now / 1000, lead), hands: handDrawF.filter(det.hands, now / 1000, lead) });
+  const t3 = performance.now();
+  SV.stats.recMs = 0.9 * (SV.stats.recMs || 0) + 0.1 * (t2 - t1); SV.stats.drawMs = 0.9 * (SV.stats.drawMs || 0) + 0.1 * (t3 - t2);
+  SV.stats.recMax = Math.max(SV.stats.recMax || 0, t2 - t1); if (recognizer?.worker) { SV.stats.workerMs = recognizer.ms; SV.stats.dropped = recognizer.dropped; }
+  fpsN++; if (now - fpsT > 1000) { SV.stats.fps = fpsN * 1000 / (now - fpsT); fpsN = 0; fpsT = now; }
+  lastFrameT = now;
+}
+
+// ---------------- overlay drawing ----------------
+const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
+const TRAILS = [[], []];
+function drawOverlay(det) {
+  const c = $('overlay'), ctx = c.getContext('2d');
+  if (c.width !== det.w || c.height !== det.h) { c.width = det.w; c.height = det.h; }
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (!S.skel) return;
+  const P = q => [q.x * c.width, q.y * c.height];
+  // fading trails behind each index fingertip
+  det.hands.slice(0, 2).forEach((h, k) => { TRAILS[k].push(P(h.raw[8])); if (TRAILS[k].length > 12) TRAILS[k].shift(); });
+  for (let k = det.hands.length; k < 2; k++) TRAILS[k].length = 0;
+  drawBody(ctx, P, det.poseRaw || null, det.hands.map(h => h.raw), Math.max(1.6, c.width / 400), TRAILS, S.perf !== 'low' && emaMs < 45);
+}
+
+// ---------------- live UI ----------------
+function renderLive(d) {
+  const L = d.letter;
+  const now = $('spellNow'), hold = $('spellHold');
+  if (L && L.steady && L.conf > 0.45 && S.mode !== 'words') {
+    now.textContent = L.letter; hold.style.setProperty('--hold', Math.round(L.hold * 100) + '%');
+    $('spell').hidden = false;
+  } else if (!composer.spell) $('spell').hidden = true;
+  else { now.textContent = ''; hold.style.setProperty('--hold', '0%'); }
+  if (output && composer) { const p = composer.preview(); output.setText(null, [p.text.replace(/[.?!。？]$/, ''), p.spelling].filter(Boolean).join(' ')); }
+  if (lastSpoken && performance.now() - lastSpoken.at > 6000 && composer.empty) { lastSpoken = null; renderRibbon(); }
+}
+
+function renderSpell(added) {
+  const el = $('spellLetters');
+  const s = composer?.spell || '';
+  if (!s) { el.textContent = ''; $('spell').hidden = true; return; }
+  $('spell').hidden = false;
+  if (added && el.textContent.length === s.length - 1) { const sp = document.createElement('span'); sp.textContent = s.slice(-1); el.appendChild(sp); }
+  else el.textContent = s;
+}
+
+function renderRibbon() {
+  const t = $('ribbonText'), g = $('ribbonGloss');
+  const p = composer.preview();
+  t.innerHTML = '';
+  if (p.text || p.spelling) {
+    const a = document.createElement('span'); a.className = 'spoken'; a.textContent = p.text.replace(/[.?!。？]$/, '');
+    const b = document.createElement('span'); b.className = 'pending'; b.textContent = p.spelling ? ' ' + p.spelling : '';
+    t.append(a, b); g.textContent = p.glosses.join(' ');
+  } else if (lastSpoken) {
+    const a = document.createElement('span'); a.className = 'spoken'; a.textContent = lastSpoken.text; t.append(a); g.textContent = S.muted ? 'Gösterildi (ses kapalı)' : 'Seslendirildi';
+  } else { t.innerHTML = '<span class="placeholder">İşaret yapmaya başla. Söylediklerin burada görünür.</span>'; g.textContent = ''; }
+}
+
+function setStatus(text, kind) { $('statusText').textContent = text; $('status').className = 'status ' + (kind || ''); }
+let toastT;
+function toast(msg, kind) { const t = $('toast'); t.textContent = msg; t.className = 'toast ' + (kind || ''); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 5000); }
+
+// ======================================================================
+// CONVERSATION PANEL
+// ======================================================================
+const COLORS = ['#7FA3F0', '#6FD3B0', '#E58FB8', '#C9A3F5', '#F0C674', '#8FD0E8', '#F29B7E'];
+const nameEls = new Map();
+function addTalk({ self, name, text, speaker: sp }) {
+  $('talkEmpty')?.remove();
+  const li = document.createElement('li');
+  if (self) li.className = 'me';
+  if (arguments[0].remote) li.className = 'remote-line';
+  const who = document.createElement('button'); who.className = 'who'; who.type = 'button';
+  who.textContent = name;
+  if (sp) {
+    who.style.setProperty('--c', COLORS[sp.id % COLORS.length]);
+    if (sp.guessed) who.classList.add('guess');
+    (nameEls.get(sp.id) || nameEls.set(sp.id, []).get(sp.id)).push(who);
+    who.onclick = () => {
+      const n = prompt('Bu kim?', sp.named ? sp.name : '');
+      if (n && n.trim()) { captions.tracker.rename(sp, n.trim(), false); refreshNames(sp); }
+    };
+  } else who.disabled = true;
+  li.append(who, document.createTextNode(': ' + text));
+  $('talkList').appendChild(li);
+  $('talkList').scrollTop = 1e9;
+  log('talk', { name, text, self: !!self });
+}
+function refreshNames(sp) { for (const el of nameEls.get(sp.id) || []) { el.textContent = sp.name; el.classList.toggle('guess', sp.guessed); } }
+
+function onCaption(line) {
+  if (line.interim) { $('talkInterim').textContent = line.text; return; }
+  $('talkInterim').textContent = '';
+  const before = line.speaker.name;
+  addTalk({ name: line.speaker.name, text: line.text, speaker: line.speaker });
+  refreshNames(line.speaker);
+  if (before !== line.speaker.name) log('rename', { name: line.speaker.name });
+}
+captions = new Captions({ onLine: onCaption, onStatus: (m, k) => { toast(m, k); log('capstatus', { m }); } });
+SV.captions = captions;
+SV.spoken = SPOKEN; SV.speaker = speaker;
+SV.injectCaption = (text, emb) => captions.addLine(text, emb ? Float32Array.from(emb) : null);
+// play a recorded clip through the exact live pipeline (tests feed thousands of real signing videos)
+SV.playClip = url => new Promise((res, rej) => {
+  const v = $('video');
+  v.loop = false; v.srcObject = null; $('stage').classList.add('no-mirror');
+  v.onended = () => res(); v.onerror = () => rej(new Error('video error ' + url));
+  v.src = url; v.play().catch(rej);
+});
+// one still frame (image/canvas) through the same tracker + recogniser (browsers without a usable video decoder in tests)
+SV.feedFrame = src => { const now = performance.now(); const det = vision.detect(src, now); SV.stats.frames++; recognizer.push(det, now / 1000); drawOverlay(det); return det.hands.length; };
+// hands resting / out of view for `sec` seconds (real time, so timestamps stay monotonic)
+SV.rest = async (sec = 1.6) => {
+  const end = performance.now() + sec * 1000;
+  while (performance.now() < end) {
+    await new Promise(r => setTimeout(r, 50));
+    recognizer.push({ hands: [], pose: null, poseRaw: null, w: 640, h: 480, ms: 0 }, performance.now() / 1000);
+  }
+};
+
+$('capBtn').onclick = async () => {
+  if (captions.running) { captions.stop(); $('capBtn').textContent = 'Diğerlerini yazıya dök'; return; }
+  const mics = await captions.listInputs();
+  $('capMic').innerHTML = mics.map(m => `<option value="${m.deviceId}">${m.label || 'Mikrofon'}</option>`).join('');
+  $('capDlg').showModal();
+};
+document.querySelectorAll('input[name=capSrc]').forEach(r => r.onchange = () => { $('capMicWrap').hidden = r.value !== 'mic' || !r.checked; });
+$('capDlg').addEventListener('close', async () => {
+  if ($('capDlg').returnValue !== 'start') return;
+  const kind = document.querySelector('input[name=capSrc]:checked').value;
+  captions.tracker.knownNames = S.names.split(',').map(s => s.trim()).filter(Boolean);
+  const ok = await captions.start({ kind, deviceId: $('capMic').value }, BCP);
+  if (ok) $('capBtn').textContent = 'Altyazıyı durdur';
+});
+
+// ======================================================================
+// CONTROLS
+// ======================================================================
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+  S.mode = b.dataset.mode; save();
+  document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-checked', String(x === b)));
+  recognizer?.set({ mode: S.mode });
+});
+$('undoBtn').onclick = () => { composer?.backspace(); renderSpell(); renderRibbon(); };
+$('sayBtn').onclick = () => finishSentence();
+$('muteBtn').onclick = () => { S.muted = !S.muted; save(); applyLiveSettings(); };
+$('talkBtn').onclick = () => { S.talk = !S.talk; save(); applyLiveSettings(); };
+$('talkClose').onclick = () => { S.talk = false; save(); applyLiveSettings(); };
+$('callBtn').onclick = () => $('callDlg').showModal();
+$('callDlg').addEventListener('close', () => {
+  const v = $('callDlg').returnValue;
+  if (v === 'open') openCallCamera();
+  if (v === 'room') startCall(newRoomCode());
+});
+$('openCallCam').onclick = e => { e.preventDefault(); $('callDlg').close('open'); };
+
+// ======================================================================
+// BUILT-IN CALL (browser to browser; nothing to install)
+// ======================================================================
+const CALL_TEXT = { waiting: 'Bağlantıyı gönder, karşı taraf bekleniyor', connecting: 'Bağlanıyor', connected: 'Görüşmede', ended: 'Görüşme bitti', error: 'Görüşme kurulamadı' };
+async function startCall(code) {
+  if (call?.active) call.leave();
+  speaker.unlock();
+  call = new Call({
+    name: S.name || 'Misafir',
+    video: () => { output.draw(); return output.stream(30); },
+    audio: mic => speaker.callStream(mic),
+    onRemote: (stream, peer) => {
+      $('remote').hidden = !stream;
+      const v = $('remoteVideo');
+      v.srcObject = stream || null;
+      if (stream) v.play().catch(() => toast('Karşı tarafın sesini açmak için ekrana dokun.'));
+      $('remoteName').textContent = peer?.name || '';
+    },
+    onLine: (m, peer) => {
+      const who = peer?.name || 'Karşı taraf';
+      if (m.t !== 'line' || !m.text) return;
+      addTalk({ name: who, text: m.text, remote: true });
+      $('remoteCap').textContent = m.text; clearTimeout(remoteCapT); remoteCapT = setTimeout(() => { $('remoteCap').textContent = ''; }, 9000);
+      log('remoteLine', { name: who, text: m.text, kind: m.kind });
+    },
+    onState: (st, detail) => {
+      $('callbar').hidden = st === 'idle';
+      $('callbar').dataset.state = st;
+      $('callState').textContent = st === 'connected' && detail ? `${detail} ile görüşmede` : st === 'error' && detail ? detail : CALL_TEXT[st] || st;
+      if (st === 'connected') { speaker.localPlayback = false; S.talk = true; applyLiveSettings(); }   // your voice goes only into the call
+      if (st === 'ended' || st === 'error' || st === 'idle') speaker.endCall();
+      log('call', { st, detail });
+    },
+  });
+  SV.call = call;
+  const ok = await call.join(code);
+  if (!ok) return;
+  history.replaceState(null, '', `?oda=${code}`);
+  $('callShare').hidden = !navigator.share;
+  if ($('callStt').checked && Captions.supported()) {
+    myVoice = new Captions({ onLine: l => { if (l.interim) return; addTalk({ self: true, name: S.name || 'Sen', text: l.text }); call?.send({ t: 'line', kind: 'speech', text: l.text }); }, onStatus: () => {} });
+    myVoice.start({ kind: 'mic' }, BCP).catch(() => {});
+  }
+}
+let remoteCapT;
+SV.callSay = text => { addTalk({ self: true, name: S.name || 'Sen', text }); call?.send({ t: 'line', kind: 'speech', text }); };
+$('callCopy').onclick = async () => {
+  const link = roomLink(call?.code || ROOM);
+  try { await navigator.clipboard.writeText(link); toast('Bağlantı kopyalandı. Karşı tarafa gönder.'); }
+  catch { prompt('Bu bağlantıyı karşı tarafa gönder:', link); }
+};
+$('callShare').onclick = () => navigator.share?.({ title: 'Görüntülü görüşme', text: 'Bu bağlantıyla görüşmeye katıl:', url: roomLink(call?.code) }).catch(() => {});
+$('callEnd').onclick = () => { myVoice?.stop(); myVoice = null; call?.leave(); call = null; history.replaceState(null, '', location.pathname); $('remote').hidden = true; };
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input,select,textarea,dialog')) return;
+  if (e.key === 'Backspace') $('undoBtn').click();
+  if (e.key === 'Enter') finishSentence();
+});
+
+function openCallCamera() {
+  callWin = window.open('', 'handspoken-camera', 'width=960,height=540');
+  if (!callWin) { toast('Görüşme kamerasını açmak için bu sayfada açılır pencerelere izin ver.', 'error'); return; }
+  callWin.document.title = 'Görüşme kamerası';
+  callWin.document.body.style.cssText = 'margin:0;background:#000;overflow:hidden';
+  callWin.document.body.innerHTML = '<video autoplay muted playsinline style="width:100vw;height:100vh;object-fit:contain"></video>';
+  const v = callWin.document.querySelector('video');
+  v.srcObject = output.stream(30); v.play().catch(() => {});
+  output.draw();
+}
+
+function applyLiveSettings() {
+  document.documentElement.style.setProperty('--text', S.text);
+  $('muteBtn').textContent = S.muted ? 'Ses kapalı' : 'Ses açık';
+  $('muteBtn').classList.toggle('off', S.muted);
+  $('talkBtn').setAttribute('aria-pressed', String(S.talk));
+  $('live').classList.toggle('talk-hidden', !S.talk);
+  document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-checked', String(x.dataset.mode === S.mode)));
+  speaker.set(BCP, S.voice);
+  speaker.muted = S.muted;
+  if (speaker.sinkId !== S.sink) speaker.setOutput(S.sink);
+  recognizer?.set({ mode: S.mode, letterHold: S.hold, sentenceGap: S.gap });
+  if (speller) { speller.enabled = S.autocorrect; speller.setNames([S.name, ...S.names.split(',')]); }
+  applyOutputSettings();
+}
+function applyOutputSettings() {
+  if (!output) return;
+  output.showCaption = S.corner !== 'off'; if (S.corner !== 'off') output.corner = S.corner; output.textScale = S.text;
+}
+
+// audio output devices (default: speakers; the call app's own microphone carries the voice)
+async function fillOutputs() {
+  const sel = $('setSink');
+  if (!speaker.canPickOutput) { $('sinkWrap').hidden = true; return; }
+  const outs = await Speaker.outputs();
+  sel.innerHTML = '<option value="">Varsayılan hoparlör</option>' + outs.filter(d => d.deviceId && d.deviceId !== 'default').map(d => `<option value="${d.deviceId}">${d.label || 'Ses çıkışı'}</option>`).join('');
+  sel.value = S.sink;
+  if (sel.value !== S.sink) sel.value = '';
+}
+
+// settings dialog
+$('settingsBtn').onclick = () => {
+  $('setVoice').innerHTML = PERSONAS.map(p => `<option value="${p.id}" ${p.id === S.voice ? 'selected' : ''}>${p.label}</option>`).join('');
+  $('setName').value = S.name; $('setNames').value = S.names; $('setHold').value = S.hold; $('setGap').value = S.gap;
+  $('setSpeakMode').value = S.speakMode; $('setAuto').checked = S.autocorrect; $('setSkel').checked = S.skel;
+  $('setCorner').value = S.corner; $('setText').value = S.text; $('setPerf').value = S.perf;
+  fillOutputs();
+  $('settingsDlg').showModal();
+};
+$('settingsDlg').addEventListener('input', () => {
+  Object.assign(S, { voice: $('setVoice').value, name: $('setName').value.trim(), names: $('setNames').value, hold: +$('setHold').value, gap: +$('setGap').value, speakMode: $('setSpeakMode').value, autocorrect: $('setAuto').checked, skel: $('setSkel').checked, corner: $('setCorner').value, text: +$('setText').value, perf: $('setPerf').value, sink: $('setSink').value });
+  save(); applyLiveSettings();
+});
+
+// ======================================================================
+// BOOT
+// ======================================================================
+if ('serviceWorker' in navigator && !TEST && location.protocol !== 'file:') {
+  // a returning visitor with an older version: reload once when the new version takes over, so old and new code never mix
+  const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+  const register = () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+  // first visit: let the app download what it needs first, then the offline copy fills from the browser cache (cheap)
+  if (hadController) register();
+  else { const w = setInterval(() => { if (SV.ready) { clearInterval(w); setTimeout(register, 3000); } }, 1000); setTimeout(() => { clearInterval(w); register(); }, 60000); }
+}
+// browsers allow sound only after a user gesture: unlock the voice on the first tap/click/key anywhere
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => speaker.unlock(), { once: true, capture: true });
+if (TEST) { $('setup').hidden = true; start({ kind: params.get('src') === 'file' ? 'file' : 'camera' }); }
+else if (params.has('basla') || (params.has('yeni') && S.voice)) {   // came from the start page: choices are made, go straight to the camera
+  $('setup').hidden = true; start({ kind: 'camera' });
+}
+else { $('setup').hidden = false; renderSetup(); }
+
+// ======================================================================
+// "DENE": random sign/letter challenges with a real demo, for people trying it for the first time
+// ======================================================================
+let practice = null;
+function setPractice(on) {
+  practice ||= new Practice($('practice'));
+  $('practiceBtn').setAttribute('aria-pressed', String(on));
+  if (on) { S.skel = true; applyLiveSettings?.(); practice.start(); } else practice.stop();
+}
+function celebrate() { log('practice', { score: practice.score }); }
+if ($('practiceBtn')) $('practiceBtn').onclick = () => setPractice($('practiceBtn').getAttribute('aria-pressed') !== 'true');
+SV.practice = () => practice;
+if (params.has('dene')) { const w = setInterval(() => { if (SV.ready) { clearInterval(w); setPractice(true); } }, 300); }
