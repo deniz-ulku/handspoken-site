@@ -129,7 +129,7 @@ function preload() {
     await new Promise(res => { navigator.serviceWorker.addEventListener('controllerchange', res, { once: true }); setTimeout(res, 90000); });
   })();
   Object.assign(early, {
-    vision: swDone.then(async () => { const v = new Vision(); await v.init({ usePose: true, preferGPU: params.get('gpu') !== '0',
+    vision: swDone.then(async () => { const v = new Vision(); v.simFail = +(params.get('nohand') || 0); await v.init({ usePose: true, preferGPU: params.get('gpu') !== '0',
       ...(params.has('hconf') ? { handConf: +params.get('hconf') } : {}),
       ...(params.get('hand') === 'lite' ? { handModel: 'models/hand_landmarker_lite.task' } : {}),
       poseWorker: params.get('posew') === '1',
@@ -255,9 +255,25 @@ function loop() {
 // ---------------- bad camera: notice it and switch to the bad-camera setup ----------------
 // Dark / low-resolution / blurry video loses hands. Measured on 300 such clips: default setup 8% right, bad-camera
 // setup (hand tracker confidence .15 + model trained on degraded video) 20%; on good cameras that setup costs 7 points,
-// so it is switched on only when this camera is clearly bad: hands found in < 55% of frames where an arm is raised, or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
+// so it is switched on only when this camera is clearly bad: hands found in < 75% of frames where an arm is raised (good cameras: 90-100%, bad: 15-86%), or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
 const BADCAM = params.get('badcam') ?? '0';   // off until its A/B is in (runs14 uses ?badcam=auto)
 const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
+// hands never found while the arms are clearly raised => the tracker itself is broken on this device: try fallbacks
+const handWatch = { arm: 0, hand: 0, busy: false, done: false };
+function watchHands(det) {
+  if (handWatch.done || handWatch.busy) return;
+  const P = det.poseRaw;
+  if (!(P && [[15, 13], [16, 14]].some(([w, e]) => (P[w]?.visibility ?? 0) > 0.7 && P[w].y < P[e].y && P[w].y < 0.9))) return;
+  handWatch.arm++; if (det.hands.length) handWatch.hand++;
+  if (handWatch.arm < 45) return;
+  if (handWatch.hand > 1) { handWatch.done = true; return; }   // tracking works here
+  handWatch.busy = true;
+  vision.handFallback().then(step => {
+    log('handFallback', { step });
+    if (!step) handWatch.done = true;
+  }).catch(e => { log('handFallback', { error: String(e) }); handWatch.done = true; })
+    .finally(() => { handWatch.busy = false; handWatch.arm = 0; handWatch.hand = 0; });
+}
 function watchCamera(src, det, now) {
   if (cam.on || BADCAM === '0' || !recognizer) return;
   if (BADCAM === '1') return badCameraMode('forced');
@@ -276,8 +292,19 @@ function watchCamera(src, det, now) {
   if (now - cam.t0 < 10000) return;
   const handRate = cam.armF >= 25 ? cam.armHand / cam.armF : 1, luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 128;
   log('camcheck', { handRate: +handRate.toFixed(2), arm: cam.armF, luma: Math.round(luma) });
-  if (handRate < 0.55 || luma < 40) badCameraMode(handRate < 0.55 ? 'hands' : 'dark');
+  if (handRate < 0.75 || luma < 40) badCameraMode(handRate < 0.75 ? 'hands' : 'dark');
   else Object.assign(cam, { t0: now, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0 });   // keep watching (light can change)
+}
+const LIFT = params.get('lift');
+let liftC = null;
+function liftFrame(src) {
+  const w = src.videoWidth || src.width, h = src.videoHeight || src.height;
+  const c = liftC ||= document.createElement('canvas');
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 110;
+  const b = Math.min(1.8, Math.max(1, 125 / Math.max(luma, 30)));
+  const g = c.getContext('2d'); g.filter = `brightness(${b.toFixed(2)}) contrast(1.35)`; g.drawImage(src, 0, 0, w, h); g.filter = 'none';
+  return c;
 }
 function badCameraMode(why) {
   cam.on = true; SV.badcam = why;
@@ -303,9 +330,12 @@ function tick(video) {
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     const g = c.getContext('2d'); g.filter = 'blur(0.8px)'; g.drawImage(video, 0, 0, w, h); src = c;
   }
+  // bad camera: lift brightness/contrast before tracking (dark, low-contrast video hides the hands)
+  if (LIFT === '1') src = liftFrame(src);   // measured: no gain on bad webcams (13.7 vs 13.7%), off unless ?lift=1
   const det = vision.detect(src, now);
   SV.stats.frames++;
   watchCamera(src, det, now);
+  watchHands(det);
   if (det.hands.length) SV.stats.handFrames = (SV.stats.handFrames || 0) + 1;
   emaMs = emaMs ? 0.9 * emaMs + 0.1 * det.ms : det.ms;
   SV.stats.ms = emaMs;
@@ -326,7 +356,8 @@ function tick(video) {
   if (recognizer) recognizer.push(det, now / 1000);
   const t2 = performance.now();
   // the video already shows a newer frame than the one just analysed: draw the dots that much ahead (= no visible lag)
-  const lead = Math.min(0.15, (performance.now() - now) / 1000);
+  // slow devices (phones): predicting ahead from few, far-apart frames overshoots and makes the dots jump => no lead
+  const lead = emaMs > 35 ? 0 : Math.min(0.15, (performance.now() - now) / 1000);
   drawOverlay({ ...det, poseRaw: poseDrawF.filter(det.poseRaw, now / 1000, lead), hands: handDrawF.filter(det.hands, now / 1000, lead) });
   const t3 = performance.now();
   SV.stats.recMs = 0.9 * (SV.stats.recMs || 0) + 0.1 * (t2 - t1); SV.stats.drawMs = 0.9 * (SV.stats.drawMs || 0) + 0.1 * (t3 - t2);

@@ -28,7 +28,7 @@ export const DEFAULTS = {
   splitAbove: 1.5,         // seconds: motion longer than this is tried as 2+ signs
   splitMin: 0.45, splitMax: 2.4,   // allowed sign length when splitting
   splitBonus: 0.2,         // log-probability bonus per sign (higher = more willing to split); .3 -> .2 with streaming: real sentences 47.3 -> 54.7% exact, fast 54 -> 57%
-  stream: true, streamAt: 1.6, streamEvery: 0.6, streamLag: 0.3,   // continuous signing: say finished signs while signing goes on
+  stream: true, streamAt: 1.6, streamEvery: 0.6, streamLag: 0.3, streamKeep: 0.8,   // continuous signing: say finished signs while signing goes on
   splitMaxSeg: 6.0,        // with splitting, motion can run this long before it is cut (it is split afterwards)
   splitConf: 0.5,          // a piece of split motion must be at least this sure to be said
   splitCuts: 6, splitFast: true,   // split search budget: candidate cut points; quick single model runs while searching
@@ -268,6 +268,8 @@ export class Recognizer {
    *  The motion so far is split; every piece but the last (still being signed) is committed. */
   streamCommit(t) {
     const sg = this.seg; sg.lastTry = t;
+    // the motion so far is surely ONE sign (a long single sign): do not cut it, wait for its end
+    if (t - sg.t0 <= this.o.maxSeg) { const whole = this.classify(sg.t0 - 0.1, t + 0.1, true); if (whole && whole.conf >= this.o.streamKeep) return; }
     const pieces = this.split(sg.t0, t);
     if (pieces.length < 2) return;
     const done = pieces.slice(0, -1).filter(pc => t - pc.t1 >= this.o.streamLag);

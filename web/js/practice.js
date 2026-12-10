@@ -92,10 +92,13 @@ export function drawBody(ctx, P, pose, hands, lw = 2, trails = null, glow = true
   ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   if (pose) {
     ctx.strokeStyle = 'rgba(239,231,219,.35)'; ctx.lineWidth = lw * 1.2; ctx.beginPath();
-    for (const [a, b] of ARMS) { const p = P(pose[a]), q = P(pose[b]); ctx.moveTo(...p); ctx.lineTo(...q); }
+    // body points the tracker is unsure of (out of frame, e.g. elbows on an upright phone) are guesses that jump
+    // around: only draw points it can see
+    const seen = k => pose[k] && (pose[k].visibility ?? pose[k][3] ?? 1) > 0.5;
+    for (const [a, b] of ARMS) { if (!seen(a) || !seen(b)) continue; const p = P(pose[a]), q = P(pose[b]); ctx.moveTo(...p); ctx.lineTo(...q); }
     ctx.stroke();
     ctx.fillStyle = 'rgba(239,231,219,.55)';
-    for (let k = 0; k <= 16; k++) { if (!pose[k]) continue; const [x, y] = P(pose[k]); ctx.beginPath(); ctx.arc(x, y, k <= 10 ? lw * 0.9 : lw * 1.6, 0, 7); ctx.fill(); }
+    for (let k = 0; k <= 16; k++) { if (!seen(k)) continue; const [x, y] = P(pose[k]); ctx.beginPath(); ctx.arc(x, y, k <= 10 ? lw * 0.9 : lw * 1.6, 0, 7); ctx.fill(); }
   }
   if (trails) for (const tr of trails) {                   // fading fingertip trails
     for (let i = 1; i < tr.length; i++) {

@@ -46,10 +46,11 @@ export class Vision {
     onProgress(1);
     // bad cameras: a small/dark/blurred hand the tracker misses is searched again in a zoomed crop around the body's
     // wrist (second tracker, single images). Loads in the background; costs time only on frames with a hand missing.
-    if (zoom) this.zoomReady = HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { ...asset(handBuf, handModel), delegate }, runningMode: 'IMAGE', numHands: 1,
+    this.mkZoom = dlg => HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { ...asset(dlg === delegate ? handBuf : null, handModel), delegate: dlg }, runningMode: 'IMAGE', numHands: 1,
       minHandDetectionConfidence: zoomConf, minHandPresenceConfidence: zoomConf,
-    }).then(t => { try { if (this.warmImg) t.detect(this.warmImg); } catch { } this.zoomTask = t; }).catch(e => console.warn('zoom tracker unavailable', e));
+    }).then(t => { try { if (this.warmImg) t.detect(this.warmImg); } catch { } const old = this.zoomTask; this.zoomTask = t; try { if (old && old !== t) old.close(); } catch { } }).catch(e => console.warn('zoom tracker unavailable', e));
+    if (zoom) this.zoomReady = this.mkZoom(delegate);
     this.mkHandFrom = (buf, path) => HandLandmarker.createFromOptions(fileset, {
       baseOptions: { ...asset(buf, path), delegate: this.delegate }, runningMode: 'VIDEO', numHands: 2,
       minHandDetectionConfidence: handConf, minHandPresenceConfidence: handConf, minTrackingConfidence: handConf,
@@ -139,7 +140,8 @@ export class Vision {
     const w = src.videoWidth || src.width, h = src.videoHeight || src.height;
     const a = w / h;
     const t0 = performance.now();
-    const rh = this.hand.detectForVideo(src, tsMs);
+    let rh = this.hand.detectForVideo(this.handViaCanvas ? this.toCanvas(src, w, h) : src, tsMs);
+    if (this.simFail > (this.fbStep || 0)) rh = { landmarks: [] };   // tests: ?nohand=N pretends the first N setups find no hands
     const hands = rh.landmarks.map((lm, k) => ({
       lm: lm.map(p => [p.x * a, p.y, p.z * a]),
       raw: lm,
@@ -167,7 +169,7 @@ export class Vision {
       poseMs = performance.now() - t1;
     }
     let zoomed = 0;
-    if (this.zoomTask && hands.length < 2 && poseRaw && !this.zoomOff) {
+    if (this.zoomTask && hands.length < 2 && poseRaw && !this.zoomOff && !(this.simFail > (this.fbStep || 0))) {
       const z0 = performance.now();
       zoomed = this.zoomHands(src, w, h, a, hands, poseRaw);
       // a slow device: if the extra search costs more than ~25 ms on average, stop doing it (tracking speed comes first)
@@ -176,6 +178,30 @@ export class Vision {
     }
     this.frame++;
     return { hands, pose, poseRaw, w, h, ms: performance.now() - t0, handMs: t1 - t0, poseMs, zoomed };
+  }
+
+  /** Hands never found although the body shows raised arms (seen on some Android phones: the GPU tracker silently
+   *  returns nothing for camera video). Step 1: give the tracker a canvas copy instead of the video element.
+   *  Step 2: rebuild the hand tracker on the CPU. Returns the step taken, or null when nothing is left to try. */
+  async handFallback() {
+    const step = (this.fbStep || 0) + 1;
+    if (step === 1) { this.handViaCanvas = true; this.fbStep = 1; return 'canvas'; }
+    if (step === 2 && this.delegate === 'GPU' && this.mkHandFrom) {
+      this.delegate = 'CPU';
+      // the processor is several times slower than the GPU: use the light hand model there
+      const lite = 'models/hand_landmarker_lite.task';
+      const t = await this.mkHandFrom(null, lite); this.handModel = lite;
+      const old = this.hand; this.hand = t; this.lastTs += 1; try { old?.close(); } catch { }
+      // the wrist-zoom tracker sat on the same GPU: rebuild it on the CPU too (in the background)
+      if (this.zoomTask) this.mkZoom?.('CPU');
+      this.fbStep = 2; return 'cpu';
+    }
+    return null;
+  }
+  toCanvas(src, w, h) {
+    const c = this.copyC ||= document.createElement('canvas');
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    c.getContext('2d').drawImage(src, 0, 0, w, h); return c;
   }
 
   close() { this.hand?.close(); this.pose?.close(); this.poseW?.terminate(); }
