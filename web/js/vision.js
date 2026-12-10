@@ -38,7 +38,8 @@ export class Vision {
     // first run compiles the GPU programs (~2 s on this PC, blocks the page): do it now on a picture of a hand, while
     // the loading bar shows, instead of freezing the live points later. A real hand makes the finger model run too.
     const warmP = warmImage().then(c => { this.warmImg = c; });
-    const inPage = buf => mkPose(delegate, buf).catch(() => mkPose('CPU', buf)).then(async p => { await warmP; this.warm(p); this.pose = p; });
+    this.mkHandD = mkHand; this.mkPoseD = mkPose;
+    const inPage = buf => { this.poseBuf = buf; return mkPose(delegate, buf).catch(() => mkPose('CPU', buf)).then(async p => { await warmP; this.warm(p); this.pose = p; }); };
     this.poseReady = !usePose ? Promise.resolve()
       : poseP.then(buf => (poseWorker && buf ? this.startPoseWorker(buf, delegate).catch(e => { console.warn('pose worker failed, body tracking on the page', e); return inPage(buf); }) : inPage(buf)))
         .catch(e => console.warn('pose unavailable', e));
@@ -56,6 +57,31 @@ export class Vision {
       minHandDetectionConfidence: handConf, minHandPresenceConfidence: handConf, minTrackingConfidence: handConf,
     });
 
+  }
+
+  /** Some phones' GPUs (seen on a Galaxy Z Fold 7) run the trackers but return nothing or wrong points. Check once,
+   *  in the background: track the built-in hand picture on the GPU and on the CPU; if the GPU misses the hand or puts
+   *  it somewhere else, move hand AND body tracking to the CPU. Returns 'gpu-ok' | 'cpu' | 'skip'. */
+  async selfTest() {
+    if (this.delegate !== 'GPU' || !this.warmImg || !this.mkHandD) return (this.selfTestResult = 'skip');
+    const g = this.hand.detectForVideo(this.warmImg, ++this.lastTs);
+    // the CPU is several times slower than a GPU: the light hand model keeps phones near real time there
+    const lite = 'models/hand_landmarker_lite.task', dlg = this.delegate;
+    this.delegate = 'CPU'; const cpu = await this.mkHandFrom(null, lite); this.delegate = dlg;
+    const c = cpu.detectForVideo(this.warmImg, 1);
+    if (!c.landmarks.length) { cpu.close(); return (this.selfTestResult = 'skip'); }      // picture not usable here
+    const off = g.landmarks.length ? c.landmarks[0].reduce((s, p, i) => s + Math.abs(p.x - g.landmarks[0][i].x) + Math.abs(p.y - g.landmarks[0][i].y), 0) / 21 : 1;
+    this.selfTestOff = +off.toFixed(4);
+    if (!this.simGpuBad && off < 0.04) { cpu.close(); return (this.selfTestResult = 'gpu-ok'); }
+    const old = this.hand; this.hand = cpu; this.delegate = 'CPU'; this.handModel = lite; this.handViaCanvas = false; this.lastTs += 1;
+    try { old.close(); } catch { }
+    if (this.zoomTask) this.mkZoom?.('CPU');
+    await this.poseReady;
+    if (this.pose && this.poseBuf && this.mkPoseD) {                       // the body tracker shares the faulty GPU
+      try { const p = await this.mkPoseD('CPU', this.poseBuf); this.warm(p); const op = this.pose; this.pose = p; try { op.close(); } catch { } }
+      catch (e) { console.warn('pose on CPU failed', e); }
+    }
+    return (this.selfTestResult = 'cpu');
   }
 
   /** lower the hand tracker's confidence while running (bad camera: dark, blurry, small hands) */

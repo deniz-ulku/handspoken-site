@@ -137,7 +137,13 @@ function preload() {
       ...(params.get('hand') === 'lite' ? { handModel: 'models/hand_landmarker_lite.task' } : {}),
       poseWorker: params.get('posew') === '1',
       zoom: params.get('zoom') !== '0', ...(params.has('zconf') ? { zoomConf: +params.get('zconf') } : {}),
-      onProgress: f => { early.progress = f; showLoad(f); } }); return v; }),
+      onProgress: f => { early.progress = f; showLoad(f); } });
+      // phones: check once that the GPU tracks correctly (else move tracking to the CPU) - no user action needed
+      if (params.get('selftest') === '1' || (params.get('selftest') !== '0' && /Android/i.test(navigator.userAgent))) {
+        v.simGpuBad = params.get('gpubad') === '1';
+        v.selfTest().then(r => log('selfTest', { r, off: v.selfTestOff })).catch(e => log('selfTest', { error: String(e) }));
+      }
+      return v; }),
     // recognition models load straight into the background worker (?recworker=0: on the page, for debugging)
     rec: swDone.then(() => params.get('recworker') === '0' ? null
       : new RecognizerClient({ letters: LETTER_MODEL, words: WORD_MODELS.map(n => `models/${n}.json`) },
@@ -269,7 +275,7 @@ let diagN = 0, diagH = 0, diagP = 0, diagEl = null;
 function showDiag() {
   diagEl ||= Object.assign(document.body.appendChild(document.createElement('div')), { className: 'diag' });
   const v = vision, n = Math.max(1, diagN);
-  diagEl.textContent = `${v.delegate}${v.handViaCanvas ? ' canvas' : ''} · el ${Math.round(100 * diagH / n)}% · beden ${Math.round(100 * diagP / n)}% · ${SV.stats.fps.toFixed(0)} fps · el ${(SV.stats.handMs || 0).toFixed(0)} ms · adım ${v.fbStep || 0} · ${$('video').videoWidth}x${$('video').videoHeight}`;
+  diagEl.textContent = `${v.delegate}${v.handViaCanvas ? ' canvas' : ''} · el ${Math.round(100 * diagH / n)}% · beden ${Math.round(100 * diagP / n)}% · ${SV.stats.fps.toFixed(0)} fps · el ${(SV.stats.handMs || 0).toFixed(0)} ms · adım ${v.fbStep || 0} · test ${v.selfTestResult || '-'} · ${$('video').videoWidth}x${$('video').videoHeight}`;
   diagN = diagH = diagP = 0;
 }
 function watchHands(det) {
