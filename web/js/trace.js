@@ -21,9 +21,19 @@ export function startTrace(host = document.body, { tone = '239,231,219', ink = '
   const coarse = matchMedia('(pointer: coarse)').matches;
   const drift = Array.from({ length: coarse ? 9 : 0 }, () => ({ x: Math.random(), y: Math.random(), vx: (Math.random() - .5) * .006, vy: (Math.random() - .5) * .004, r: 1 + Math.random() * 1.2 }));
 
+  // depth: faint points at three distances; the mouse or the phone's tilt shifts the near ones more than the far ones
+  const field = Array.from({ length: Math.round(Math.min(70, W * H / 22000)) }, (_, i) => ({ x: Math.random(), y: Math.random(), z: 1 + (i % 3), r: 0.8 + (i % 3) * 0.45 }));
+  const tilt = { x: 0, y: 0, tx: 0, ty: 0 };
+  const onOrient = e => { if (e.gamma == null) return; tilt.tx = Math.max(-1, Math.min(1, e.gamma / 30)); tilt.ty = Math.max(-1, Math.min(1, (e.beta - 45) / 30)); wake(); };
+  addEventListener('deviceorientation', onOrient);
+  // iPhone asks permission for tilt: ask on the first tap
+  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission)
+    addEventListener('pointerdown', () => DeviceOrientationEvent.requestPermission().catch(() => {}), { once: true });
+
   addEventListener('pointermove', e => {
     if (e.pointerType !== 'mouse') return;
     const now = performance.now();
+    tilt.tx = (e.clientX / W) * 2 - 1; tilt.ty = (e.clientY / H) * 2 - 1;
     lamp.tx = e.clientX; lamp.ty = e.clientY; lamp.ta = 1; lastMove = now;
     const p = trail.at(-1);
     if (!p || Math.hypot(p.x - e.clientX, p.y - e.clientY) > 14) trail.push({ x: e.clientX, y: e.clientY, t: now });
@@ -41,6 +51,11 @@ export function startTrace(host = document.body, { tone = '239,231,219', ink = '
     const k = 1 - Math.pow(0.0015, dt);          // pointer easing, frame-rate independent
     lamp.x += (lamp.tx - lamp.x) * k; lamp.y += (lamp.ty - lamp.y) * k; lamp.a += (lamp.ta - lamp.a) * k * 0.6;
     g.clearRect(0, 0, W, H);
+    tilt.x += (tilt.tx - tilt.x) * k * 0.5; tilt.y += (tilt.ty - tilt.y) * k * 0.5;
+    for (const f of field) {
+      const sx = f.x * W - tilt.x * f.z * 7, sy = f.y * H - tilt.y * f.z * 5;
+      g.fillStyle = `rgba(${tone},${0.06 + f.z * 0.05})`; g.beginPath(); g.arc(sx, sy, f.r, 0, 7); g.fill();
+    }
     if (lamp.a > 0.005) {
       const r = Math.max(W, H) * 0.22, gr = g.createRadialGradient(lamp.x, lamp.y, 0, lamp.x, lamp.y, r);
       gr.addColorStop(0, `rgba(${tone},${0.075 * lamp.a})`); gr.addColorStop(1, `rgba(${tone},0)`);
@@ -58,8 +73,9 @@ export function startTrace(host = document.body, { tone = '239,231,219', ink = '
       d.x = (d.x + d.vx * dt + 1) % 1; d.y = (d.y + d.vy * dt + 1) % 1;
       g.fillStyle = `rgba(${ink},.14)`; g.beginPath(); g.arc(d.x * W, d.y * H, d.r, 0, 7); g.fill();
     }
-    if (lamp.a > 0.005 || trail.length || drift.length) raf = requestAnimationFrame(frame);
+    const settling = Math.abs(tilt.tx - tilt.x) + Math.abs(tilt.ty - tilt.y) > 0.002;
+    if (lamp.a > 0.005 || trail.length || drift.length || settling) raf = requestAnimationFrame(frame);
   }
   wake();
-  return () => { cancelAnimationFrame(raf); c.remove(); };
+  return () => { cancelAnimationFrame(raf); removeEventListener('deviceorientation', onOrient); c.remove(); };
 }
