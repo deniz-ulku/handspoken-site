@@ -50,10 +50,10 @@ export class RecognizerClient {
     this.inFlight++; this.worker.postMessage({ type: 'push', det: slimDet(det), t });
   }
   set(opts) { if (this.local) this.local.set(opts); else this.worker?.postMessage({ type: 'set', opts }); }
-  async setWordModel(url) {
+  async setWordModel(url, keep = false) {
     url = new URL(url, location.href).href;
-    if (this.local) { const m = await Model.load(url); this.local.wm = m; this.local.T = m.meta?.T || 24; return; }
-    this.worker?.postMessage({ type: 'wordModel', url });
+    if (this.local) { const m = await Model.load(url); if (keep) this.local.wmExtra = [this.local.wm, ...(this.local.wmExtra || [])]; this.local.wm = m; this.local.T = m.meta?.T || 24; return; }
+    this.worker?.postMessage({ type: 'wordModel', url, keep });
   }
   setPersonal(list) { if (this.local) this.local.setPersonal(list); else this.worker?.postMessage({ type: 'personal', list }); }
 }

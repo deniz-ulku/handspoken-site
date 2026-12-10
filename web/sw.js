@@ -1,5 +1,5 @@
 // Offline support: everything the app needs is cached on first visit.
-const VERSION = 'handspoken-tr-v36';
+const VERSION = 'handspoken-tr-v37';
 const ASSETS = [
   'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_internal.js', 'vendor/mediapipe/wasm/vision_wasm_internal.wasm', 'models/hand_landmarker.task',
   'models/pose_landmarker_lite.task', 'models/tid_letters.json', 'models/words_tr_full.json', './',

@@ -329,7 +329,7 @@ function liftFrame(src) {
 function badCameraMode(why) {
   cam.on = true; SV.badcam = why;
   vision.setHandConf(0.15);
-  recognizer.setWordModel?.('models/words_tr_harsh.json');
+  recognizer.setWordModel?.('models/' + (params.get('bcmodel') || 'words_tr_harsh2') + '.json', params.get('bcens') === '1');   // ?bcens=1: average with the normal model
   if (why !== 'forced') toast('Görüntü zayıf. Zor koşullar için tanıma ayarlandı.');
   log('badcam', { why });
 }
