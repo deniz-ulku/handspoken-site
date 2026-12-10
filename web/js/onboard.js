@@ -49,8 +49,6 @@ export function mountOnboard(root, { kind = 'start', play = async () => {}, go =
       body: `<div class="ob-opts" role="radiogroup" aria-label="Dil">
         <button type="button" class="ob-opt" role="radio" aria-checked="true" data-lang="tr">
           <span class="ob-opt__t">Türk İşaret Dili</span><span class="ob-opt__s">Türkçe yazı ve ses</span>${icon('check', 'ob-i ob-tick')}</button>
-        <button type="button" class="ob-opt" role="radio" aria-checked="false" aria-disabled="true" disabled>
-          <span class="ob-opt__t">Diğer diller</span><span class="ob-opt__s">Yakında</span></button>
       </div>`,
       next: 'Devam',
     }),

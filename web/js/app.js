@@ -255,8 +255,7 @@ function loop() {
 // ---------------- bad camera: notice it and switch to the bad-camera setup ----------------
 // Dark / low-resolution / blurry video loses hands. Measured on 300 such clips: default setup 8% right, bad-camera
 // setup (hand tracker confidence .15 + model trained on degraded video) 20%; on good cameras that setup costs 7 points,
-// so it is switched on only when this camera is clearly bad: hands found in < 55% of frames where the body's wrists
-// are up in view, or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
+// so it is switched on only when this camera is clearly bad: hands found in < 55% of frames where an arm is raised, or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
 const BADCAM = params.get('badcam') ?? '0';   // off until its A/B is in (runs14 uses ?badcam=auto)
 const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
 function watchCamera(src, det, now) {
@@ -264,7 +263,8 @@ function watchCamera(src, det, now) {
   if (BADCAM === '1') return badCameraMode('forced');
   if (!cam.t0) cam.t0 = now;
   const P = det.poseRaw;
-  if (P && [15, 16].some(i => (P[i]?.visibility ?? 0) > 0.6 && P[i].y < 0.95)) { cam.armF++; if (det.hands.length) cam.armHand++; }
+  // only frames where an arm is raised (wrist above its elbow = signing); resting hands are rightly not tracked
+  if (P && [[15, 13], [16, 14]].some(([w, e]) => (P[w]?.visibility ?? 0) > 0.6 && P[w].y < P[e].y && P[w].y < 0.95)) { cam.armF++; if (det.hands.length) cam.armHand++; }
   if (now - cam.lastLuma > 1000) {   // brightness: a 16x12 copy once a second
     cam.lastLuma = now;
     const c = cam.lumaC ||= Object.assign(document.createElement('canvas'), { width: 16, height: 12 });
@@ -274,7 +274,7 @@ function watchCamera(src, det, now) {
     cam.lumaSum += l / 192; cam.lumaN++;
   }
   if (now - cam.t0 < 10000) return;
-  const handRate = cam.armF >= 60 ? cam.armHand / cam.armF : 1, luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 128;
+  const handRate = cam.armF >= 25 ? cam.armHand / cam.armF : 1, luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 128;
   log('camcheck', { handRate: +handRate.toFixed(2), arm: cam.armF, luma: Math.round(luma) });
   if (handRate < 0.55 || luma < 40) badCameraMode(handRate < 0.55 ? 'hands' : 'dark');
   else Object.assign(cam, { t0: now, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0 });   // keep watching (light can change)
