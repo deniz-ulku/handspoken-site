@@ -388,9 +388,18 @@ function tick(video) {
 // ---------------- overlay drawing ----------------
 const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 const TRAILS = [[], []];
+// phones: fill the screen with the camera (crop the edges) unless that would cut off too much of the picture
+let fitT = 0;
+function fitStage(w, h) {
+  const st = $('stage'), r = st.getBoundingClientRect();
+  if (!w || !h || !r.width || !r.height) return;
+  const a = w / h, b = r.width / r.height, lost = 1 - Math.min(a / b, b / a);
+  st.classList.toggle('fill', matchMedia('(max-width: 760px)').matches && lost < 0.4);
+}
 function drawOverlay(det) {
   const c = $('overlay'), ctx = c.getContext('2d');
-  if (c.width !== det.w || c.height !== det.h) { c.width = det.w; c.height = det.h; }
+  if (c.width !== det.w || c.height !== det.h) { c.width = det.w; c.height = det.h; fitT = 0; }
+  if (++fitT % 30 === 1) fitStage(det.w, det.h);
   ctx.clearRect(0, 0, c.width, c.height);
   if (!S.skel) return;
   const P = q => [q.x * c.width, q.y * c.height];
