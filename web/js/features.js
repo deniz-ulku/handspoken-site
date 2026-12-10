@@ -80,6 +80,7 @@ export function assignHands(hands, pose, hasPose) {
 }
 
 /** One frame -> {f: Float32Array(WORD_DIM), active, sides:[R,L]} ; ref = {cx,cy,s} */
+export const POSE_ACT = { on: false };
 export function frameFeatures(hands, pose, ref) {
   const { cx, cy, s } = ref;
   const hasPose = bodyRef(pose) !== null;
@@ -98,6 +99,8 @@ export function frameFeatures(hands, pose, ref) {
     f[o + 105] = 1;
     if (f[o + 1] < ACT_Y) active = true;
   }
+  // bad cameras lose the hand while the body tracker still sees the wrist: a raised body wrist also means signing
+  if (!active && !rl[0] && !rl[1] && hasPose && POSE_ACT.on) for (const [w, e] of [[15, 13], [16, 14]]) { const p = pose[w], q = pose[e]; if (p && q && (p[3] ?? 1) > 0.6 && p[1] < q[1]) active = true; }
   if (hasPose) {
     for (let i = 0; i < POSE_IDX.length; i++) {
       const p = pose[POSE_IDX[i]];

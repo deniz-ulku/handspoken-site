@@ -1,9 +1,10 @@
 // Real-time sign recogniser: fingerspelled letters (per-frame model + hold detection)
 // and whole-word signs (sequence model over motion segments). Emits events, no UI here.
-import { letterFeatures, tidLetterFeatures, tidSelect, mirrorLm } from './features.js';
+import { letterFeatures, tidLetterFeatures, tidSelect, mirrorLm, POSE_ACT } from './features.js';
 import { FeatureStream, buildWindow, mirrorWindow, fillHandGaps } from './wordseq.js';
 
 export const DEFAULTS = {
+  poseAct: true,           // runs29-31 (wrist above elbow): bad webcams 13.7 -> 24.0%, good 79.0 -> 82.3%, fast sentences 33 -> 41%. A raised body wrist counts as signing even when the hand is not found (bad cameras)
   mode: 'auto',            // 'auto' | 'words' | 'letters'
   letterHold: 0.25,        // seconds a letter must be held steady (while spelling)
   firstLetterHold: 0.6,    // first letter of a spelled word
@@ -55,6 +56,7 @@ export class Recognizer {
   constructor({ letterModel, wordModel, extraWordModels, opts = {} }) {
     this.lm = letterModel; this.wm = wordModel; this.wmExtra = extraWordModels || [];
     this.o = { ...DEFAULTS, ...opts };
+    POSE_ACT.on = this.o.poseAct;
     this.T = wordModel?.meta?.T || 24;
     this.listeners = {};
     this.reset();
