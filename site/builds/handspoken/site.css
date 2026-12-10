@@ -162,3 +162,4 @@ button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; c
 }
 @media (max-height: 620px) and (min-width: 901px) { .panel__kicker, .panel__fine { display: none; } .panel__title { font-size: clamp(38px, 8.4vh, 60px); } }
 @media (max-width: 1180px) and (min-width: 901px) { .start { grid-template-columns: minmax(0, 56fr) minmax(0, 44fr); } }
+.panel__kicker .brand { font-weight: 600; color: var(--ink, inherit); letter-spacing: .02em; }

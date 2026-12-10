@@ -1,6 +1,6 @@
 {
-  "name": "İşaret dilini sese çevir",
-  "short_name": "İşaret dili",
+  "name": "HandySign · İşaret dilini sese çevir",
+  "short_name": "HandySign",
   "description": "Sign in front of your camera and be heard. Works offline.",
   "start_url": "./index.html",
   "scope": "./",
