@@ -2,7 +2,7 @@
 import { Recognizer } from './recognizer.js';
 import { Model } from './nn.js';
 
-let rec = null;
+let rec = null, pending = { opts: {}, personal: null };   // settings that arrive while the models still load
 self.onmessage = async ({ data }) => {
   if (data.type === 'init') {
     try {
@@ -10,14 +10,18 @@ self.onmessage = async ({ data }) => {
         Model.load(data.letters),
         Promise.all(data.words.map(u => Model.load(u))).catch(() => null),
       ]);
-      rec = new Recognizer({ letterModel: lm, wordModel: wms?.[0] || null, extraWordModels: wms?.slice(1) || [], opts: data.opts });
-      for (const ev of ['letter', 'retractLetter', 'spellEnd', 'word', 'dropLetters', 'replaceWord', 'wordCandidate', 'sentenceEnd', 'frame'])
+      rec = new Recognizer({ letterModel: lm, wordModel: wms?.[0] || null, extraWordModels: wms?.slice(1) || [], opts: { ...data.opts, ...pending.opts } });
+      if (pending.personal) rec.setPersonal(pending.personal);
+      for (const ev of ['letter', 'retractLetter', 'spellEnd', 'word', 'dropLetters', 'replaceWord', 'wordCandidate', 'sentenceEnd', 'frame', 'teachSample'])
         rec.on(ev, d => self.postMessage({ type: 'ev', ev, d }));
       self.postMessage({ type: 'ready', words: !!wms?.[0] });
     } catch (e) { self.postMessage({ type: 'error', message: String(e?.message || e) }); }
   } else if (data.type === 'push') {
     const t0 = performance.now();
-    if (rec) rec.push(data.det, data.t);
-    self.postMessage({ type: 'done', ms: performance.now() - t0 });
-  } else if (data.type === 'set') rec?.set(data.opts);
+    // an error in one frame must never stop recognition: report it, always answer 'done'
+    try { if (rec) rec.push(data.det, data.t); }
+    catch (e) { self.postMessage({ type: 'ev', ev: 'error', d: { message: String(e?.message || e), stack: String(e?.stack || '').slice(0, 600) } }); }
+    finally { self.postMessage({ type: 'done', ms: performance.now() - t0 }); }
+  } else if (data.type === 'set') { if (rec) rec.set(data.opts); else Object.assign(pending.opts, data.opts); }
+  else if (data.type === 'personal') { if (rec) rec.setPersonal(data.list); else pending.personal = data.list; }
 };

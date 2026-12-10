@@ -34,6 +34,16 @@
 
     <div class="status" id="status" aria-live="polite"><span class="dot"></span><span id="statusText">Başlıyor</span></div>
 
+    <div class="fix-menu" id="fixMenu" role="menu" hidden></div>
+    <datalist id="fixList"></datalist>
+    <div class="teach" id="teach" aria-live="polite" hidden>
+      <p class="teach__word" id="teachWord"></p>
+      <p class="teach__say" id="teachSay"></p>
+      <ol class="teach__dots" id="teachDots"></ol>
+      <button class="btn small" id="teachSkip" type="button">Atla</button>
+      <button class="btn small ghost" id="teachStop" type="button">Bitir</button>
+    </div>
+
     <div class="spell" id="spell" aria-live="polite" hidden>
       <div class="spell-letters" id="spellLetters"></div>
       <div class="spell-now"><span id="spellNow"></span><i id="spellHold"></i></div>
@@ -85,6 +95,7 @@
       <button class="btn" id="muteBtn" aria-pressed="false">Ses açık</button>
       <button class="btn" id="talkBtn" aria-pressed="true">Sohbet</button>
       <button class="btn" id="callBtn">Görüşme</button>
+      <button class="btn" id="mineBtn" title="Kendi işaretlerini öğret, tanıma sana uysun">İşaretlerim</button>
       <button class="btn" id="settingsBtn">Ayarlar</button>
     </div>
   </nav>
@@ -123,6 +134,20 @@
     </div>
     <p class="credits">Ses: <a href="https://huggingface.co/ozgurguler/ahenk-cep-tr" target="_blank" rel="noopener">Ahenk Cep</a> (Özgür Güler, CC BY 4.0). Bu ses yapaydır, gerçek bir kişiye ait değildir. İşaret verisi: AUTSL.</p>
     <div class="dlg-actions"><button class="btn primary" value="ok">Tamam</button></div>
+  </form>
+</dialog>
+
+<dialog id="mineDlg" class="dlg">
+  <form method="dialog">
+    <h2>İşaretlerim</h2>
+    <p class="hint">Bir kelimeyi kendi işaretinle üç kez göster. Sonra o kelimeyi tanır: yeni kelimeler, isimler, ya da senin işaret etme biçimin.</p>
+    <div class="mine-add">
+      <input id="mineWord" class="text" type="text" maxlength="30" placeholder="Kelime (ör. annem, Ayşe)" autocomplete="off">
+      <button class="btn primary" value="teach" id="mineTeach">Öğret</button>
+    </div>
+    <button class="btn" value="calib" id="mineCalib">Ayarla: sık kullanılan 6 işareti birer kez yap</button>
+    <ul class="mine-list" id="mineList"></ul>
+    <div class="dlg-actions"><button class="btn ghost" value="close">Kapat</button></div>
   </form>
 </dialog>
 

@@ -37,6 +37,7 @@ const log = (type, d = {}) => { SV.events.push({ type, ...d, at: performance.now
 const speaker = new Speaker();
 let speller, composer, recognizer, vision, output, captions, letterModel, wordModel, wordModelsExtra = [];
 const WORD_MODEL_FILES = 'words_tr_full'; // + words_tr_full2 ensemble measured only +0.3 pt live (noise); try ?words=words_tr_full,words_tr_full2
+let lastToks = [];
 let running = false, lastSpoken = null, callWin = null, call = null, myVoice = null;
 const ROOM = (params.get('oda') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
 
@@ -190,17 +191,21 @@ function wireRecognizer() {
   recognizer.on('word', d => {
     if (practice?.heard('word', d.word)) celebrate();
     composer.pushWord(d.word); log('word', { word: d.word, conf: d.conf, top: d.top });
+    const tok = composer.tokens.at(-1); if (tok?.type === 'word') tok.rec = { top: d.top, e: d.e };
     if (S.speakMode === 'word') say(wordText(d.word));
     renderRibbon();
   });
   recognizer.on('dropLetters', d => { composer.dropLetters(d.n); log('retract', { n: d.n }); renderSpell(); renderRibbon(); });
   recognizer.on('replaceWord', d => { composer.replaceLastWord(d.word); log('replace', { word: d.word, conf: d.conf }); renderRibbon(); });
+  recognizer.on('teachSample', onTeachSample);
+  if (mine.length) recognizer.setPersonal?.(mine.map(m => ({ label: m.label, e: m.e })));
   recognizer.on('wordCandidate', d => log('candidate', { label: d.label, conf: d.conf, top: d.top, dur: d.t1 - d.t0 }));
   recognizer.on('sentenceEnd', () => finishSentence());
   recognizer.on('frame', d => renderLive(d));
 }
 
 function finishSentence() {
+  composer.finishSpelling(); lastToks = composer.tokens.slice();
   const res = composer.finalize();
   if (!res) return;
   log('sentence', res);
@@ -309,7 +314,7 @@ function renderLive(d) {
   } else if (!composer.spell) $('spell').hidden = true;
   else { now.textContent = ''; hold.style.setProperty('--hold', '0%'); }
   if (output && composer) { const p = composer.preview(); output.setText(null, [p.text.replace(/[.?!。？]$/, ''), p.spelling].filter(Boolean).join(' ')); }
-  if (lastSpoken && performance.now() - lastSpoken.at > 6000 && composer.empty) { lastSpoken = null; renderRibbon(); }
+  if (lastSpoken && performance.now() - lastSpoken.at > 12000 && composer.empty && $('fixMenu').hidden) { lastSpoken = null; renderRibbon(); }
 }
 
 function renderSpell(added) {
@@ -328,11 +333,60 @@ function renderRibbon() {
   if (p.text || p.spelling) {
     const a = document.createElement('span'); a.className = 'spoken'; a.textContent = p.text.replace(/[.?!。？]$/, '');
     const b = document.createElement('span'); b.className = 'pending'; b.textContent = p.spelling ? ' ' + p.spelling : '';
-    t.append(a, b); g.textContent = p.glosses.join(' ');
+    t.append(a, b); renderChips(composer.tokens);
   } else if (lastSpoken) {
-    const a = document.createElement('span'); a.className = 'spoken'; a.textContent = lastSpoken.text; t.append(a); g.textContent = S.muted ? 'Gösterildi (ses kapalı)' : 'Seslendirildi';
+    const a = document.createElement('span'); a.className = 'spoken'; a.textContent = lastSpoken.text; t.append(a);
+    if (lastToks.some(k => k.rec)) renderChips(lastToks, S.muted ? 'Gösterildi.' : 'Seslendirildi.');
+    else g.textContent = S.muted ? 'Gösterildi (ses kapalı)' : 'Seslendirildi';
   } else { t.innerHTML = '<span class="placeholder">İşaret yapmaya başla. Söylediklerin burada görünür.</span>'; g.textContent = ''; }
 }
+
+// ---- correcting a word teaches the app: tap a sign, pick what you meant ----
+function renderChips(toks, note = '') {
+  const g = $('ribbonGloss'); g.innerHTML = note ? `<span class="chips-note">${note} Yanlış kelime varsa dokun.</span> ` : '';
+  toks.forEach((k, i) => {
+    if (k.type === 'word' && k.rec) {
+      const c = document.createElement('button'); c.type = 'button'; c.className = 'chip'; c.textContent = composer.glossOf(k);
+      c.onclick = ev => openFix(toks, i, ev.currentTarget); g.append(c, ' ');
+    } else g.append(composer.glossOf(k) + ' ');
+  });
+}
+function openFix(toks, i, el) {
+  const k = toks[i], m = $('fixMenu'), alts = k.rec.top.map(x => x[0]).filter(l => l !== k.gloss).slice(0, 4);
+  const own = [...new Set(mine.map(x => x.label))].filter(l => l !== k.gloss && !alts.includes(l)).slice(0, 4);
+  m.innerHTML = `<p>Ne demek istedin?</p>` + [...alts, ...own].map(l => `<button type="button" data-l="${escapeHtml(l)}">${escapeHtml(wordText(l))}</button>`).join('')
+    + `<form class="fix-other"><input list="fixList" placeholder="Başka kelime" aria-label="Başka kelime" maxlength="30"><button>Tamam</button></form>`
+    + `<button type="button" class="fix-del" data-del="1">Bu kelimeyi sil</button>`;
+  $('fixList').innerHTML = Object.keys(SIGNS).map(g2 => `<option value="${escapeHtml(SIGNS[g2][0])}">`).join('');
+  const r = el.getBoundingClientRect(), st = $('stage').getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(st.width - 240, r.left - st.left)) + 'px'; m.style.bottom = (st.bottom - r.top + 8) + 'px';
+  m.hidden = false; m.querySelector('button')?.focus();
+  const done = label => { m.hidden = true; if (label === null) return; fixWord(toks, i, label); };
+  m.onclick = ev => { const b = ev.target.closest('button[data-l],button[data-del]'); if (!b) return; done(b.dataset.del ? '' : b.dataset.l); };
+  m.querySelector('form').onsubmit = ev => { ev.preventDefault(); const v = ev.target.querySelector('input').value.trim(); if (v) done(glossFor(v)); };
+  m.onkeydown = ev => { if (ev.key === 'Escape') done(null); };
+}
+function fixWord(toks, i, label) {
+  const k = toks[i], was = k.gloss;
+  if (!label) toks.splice(i, 1);
+  else {
+    k.gloss = label;
+    // learn: this sign, made this way, means `label` (newest 5 examples per word are kept)
+    if (k.rec?.e) {
+      mine.push({ label, e: k.rec.e });
+      const same = mine.filter(x => x.label === label); if (same.length > 5) mine.splice(mine.indexOf(same[0]), 1);
+      saveMine();
+    }
+  }
+  log('fix', { was, now: label });
+  if (toks === lastToks && lastSpoken) {   // already said: say the corrected sentence
+    const text = composer.build(lastToks); lastSpoken = { text, at: performance.now() };
+    if (text) { addTalk({ self: true, name: S.name || 'Sen', text: 'Düzeltme: ' + text }); output?.setText(text, ''); call?.send({ t: 'line', kind: 'sign', text }); if (S.speakMode === 'sentence') say(text); }
+  }
+  if (label && k.rec?.e) toast(`Öğrendim: bu işaret "${wordText(label)}". Bir dahakine doğru tanırım.`);
+  renderRibbon();
+}
+document.addEventListener('pointerdown', e => { const m = $('fixMenu'); if (!m.hidden && !m.contains(e.target) && !e.target.closest('.chip')) m.hidden = true; });
 
 function setStatus(text, kind) { $('statusText').textContent = text; $('status').className = 'status ' + (kind || ''); }
 let toastT;
@@ -532,6 +586,62 @@ async function fillOutputs() {
 }
 
 // settings dialog
+// ============ MY SIGNS: teach your own words, and calibrate to your way of signing ============
+// Each sample is the word model's fingerprint of one sign (computed on this device, kept only in this browser).
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MINE_KEY = 'handspoken.mine', CALIB = ['selam', 'evet', 'hayir', 'tesekkur', 'yardim', 'zaman'];
+let mine = []; try { mine = JSON.parse(localStorage.getItem(MINE_KEY) || '[]').filter(m => Array.isArray(m?.e) && m.e.length > 16); } catch { mine = []; }
+let teach = null;   // { queue: [{label, text}], need, got: [] }
+const glossFor = text => { const t = text.trim().toLocaleLowerCase('tr-TR'); return Object.keys(SIGNS).find(g => SIGNS[g][0].toLocaleLowerCase('tr-TR') === t) || text.trim(); };
+function saveMine() {
+  try { localStorage.setItem(MINE_KEY, JSON.stringify(mine)); } catch { toast('Tarayıcı belleği dolu: işaret kaydedilemedi.', 'warn'); }
+  recognizer?.setPersonal?.(mine.map(m => ({ label: m.label, e: m.e })));
+}
+function renderMine() {
+  const by = new Map(); for (const m of mine) by.set(m.label, (by.get(m.label) || 0) + 1);
+  $('mineList').innerHTML = [...by].map(([l, n]) => `<li><span>${escapeHtml(wordText(l))}</span><small>${n} örnek</small>
+    <button type="button" class="icon-btn" data-del="${escapeHtml(l)}" aria-label="${escapeHtml(wordText(l))} sil">×</button></li>`).join('')
+    || '<li class="empty">Henüz yok.</li>';
+}
+function teachStep() {
+  const cur = teach?.queue[0];
+  if (!cur) return endTeach(true);
+  $('teach').hidden = false;
+  $('teachWord').textContent = wordText(cur.label);
+  $('teachSay').textContent = teach.got.length ? 'Bir kez daha. Sonra ellerini indir.' : 'Bu işareti yap, sonra ellerini indir.';
+  $('teachDots').innerHTML = Array.from({ length: teach.need }, (_, i) => `<li class="${i < teach.got.length ? 'on' : ''}"></li>`).join('');
+}
+function startTeach(queue, need) {
+  if (!recognizer?.setPersonal) { toast('Önce kamerayı aç.'); return; }
+  teach = { queue, need, got: [] };
+  recognizer.set({ teach: true, split: false, mode: 'words' });
+  teachStep();
+}
+function endTeach(done) {
+  if (teach && done) toast('Öğrenildi. Artık bu işaretleri sana göre tanıyorum.');
+  teach = null; $('teach').hidden = true;
+  recognizer?.set({ teach: false, split: REC_OPTS.split ?? true, mode: S.mode });
+}
+function onTeachSample(d) {
+  if (!teach) return;
+  const cur = teach.queue[0];
+  teach.got.push(Array.from(d.e, v => Math.round(v * 1e4) / 1e4));
+  if (teach.got.length >= teach.need) {
+    mine = mine.filter(m => m.label !== cur.label).concat(teach.got.map(e => ({ label: cur.label, e })));
+    saveMine(); teach.queue.shift(); teach.got = [];
+  }
+  teachStep();
+}
+$('teachSkip').onclick = () => { if (!teach) return; teach.queue.shift(); teach.got = []; teachStep(); };
+$('teachStop').onclick = () => endTeach(false);
+$('mineBtn').onclick = () => { renderMine(); $('mineDlg').showModal(); };
+$('mineList').onclick = e => { const l = e.target.closest('[data-del]')?.dataset.del; if (l == null) return; mine = mine.filter(m => m.label !== l); saveMine(); renderMine(); };
+$('mineDlg').addEventListener('close', () => {
+  const v = $('mineDlg').returnValue; $('mineDlg').returnValue = '';
+  if (v === 'teach') { const w = $('mineWord').value.trim(); $('mineWord').value = ''; if (w) startTeach([{ label: glossFor(w) }], 3); }
+  else if (v === 'calib') startTeach(CALIB.map(label => ({ label })), 1);
+});
+
 $('settingsBtn').onclick = () => {
   $('setVoice').innerHTML = PERSONAS.map(p => `<option value="${p.id}" ${p.id === S.voice ? 'selected' : ''}>${p.label}</option>`).join('');
   $('setName').value = S.name; $('setNames').value = S.names; $('setHold').value = S.hold; $('setGap').value = S.gap;

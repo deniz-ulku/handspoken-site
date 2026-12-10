@@ -309,3 +309,35 @@ a { color: var(--accent); }
   .entry__panel { justify-content: start; padding: 8px 4px 20px; overflow: visible; }
 }
 @media (max-height: 620px) and (min-width: 821px) { .entry__fine { display: none; } }
+
+/* ---------- my signs: teaching overlay + dialog ---------- */
+.teach { position: absolute; left: 50%; top: var(--s5); transform: translateX(-50%); display: grid; justify-items: center; gap: 6px;
+  background: rgba(11,9,7,.74); backdrop-filter: blur(14px); border: 1px solid var(--hair); border-radius: 20px; padding: 16px 26px 14px; text-align: center; }
+.teach__word { margin: 0; font-family: var(--serif); font-style: italic; font-size: calc(44px * var(--text)); line-height: 1.05; color: var(--ink); }
+.teach__say { margin: 0; color: var(--ink-2); font-size: 15px; }
+.teach__dots { list-style: none; display: flex; gap: 8px; margin: 4px 0 6px; padding: 0; }
+.teach__dots li { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--accent); }
+.teach__dots li.on { background: var(--accent); }
+.teach .btn { margin: 0 2px; }
+.mine-add { display: flex; gap: 8px; margin: 14px 0 10px; }
+.mine-add .text { flex: 1; }
+.mine-list { list-style: none; margin: 14px 0 0; padding: 0; max-height: 34vh; overflow-y: auto; }
+.mine-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--hair); }
+.mine-list li span { flex: 1; }
+.mine-list li small { color: var(--faint); }
+.mine-list li.empty { color: var(--faint); border: 0; }
+
+/* ---------- tap a recognised sign to correct it (and teach the app) ---------- */
+.ribbon-gloss .chip { font: inherit; font-size: 13px; letter-spacing: .02em; color: var(--ink); background: transparent; border: 1px solid var(--hair);
+  border-radius: 99px; padding: 2px 10px; margin: 2px 0; cursor: pointer; }
+.ribbon-gloss .chip:hover, .ribbon-gloss .chip:focus-visible { border-color: var(--accent); color: var(--accent); }
+.chips-note { color: var(--faint); }
+.fix-menu { position: absolute; z-index: 5; width: 232px; display: grid; gap: 4px; padding: 10px; border-radius: 14px;
+  background: rgba(11,9,7,.92); backdrop-filter: blur(14px); border: 1px solid var(--hair); }
+.fix-menu p { margin: 0 0 4px; color: var(--ink-2); font-size: 13px; }
+.fix-menu button { font: inherit; text-align: left; color: var(--ink); background: transparent; border: 0; border-radius: 8px; padding: 7px 10px; cursor: pointer; }
+.fix-menu button:hover, .fix-menu button:focus-visible { background: var(--bg-3); }
+.fix-menu .fix-del { color: var(--faint); font-size: 14px; }
+.fix-other { display: flex; gap: 4px; margin-top: 2px; }
+.fix-other input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--ink); background: var(--bg-2); border: 1px solid var(--hair); border-radius: 8px; padding: 6px 8px; }
+.fix-other button { background: var(--bg-3); }

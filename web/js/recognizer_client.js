@@ -34,7 +34,7 @@ export class RecognizerClient {
   async startLocal(urls, opts) {
     const [lm, wms] = await Promise.all([Model.load(urls.letters), Promise.all(urls.words.map(u => Model.load(u))).catch(() => null)]);
     this.local = new Recognizer({ letterModel: lm, wordModel: wms?.[0] || null, extraWordModels: wms?.slice(1) || [], opts });
-    for (const ev of ['letter', 'retractLetter', 'spellEnd', 'word', 'dropLetters', 'replaceWord', 'wordCandidate', 'sentenceEnd', 'frame'])
+    for (const ev of ['letter', 'retractLetter', 'spellEnd', 'word', 'dropLetters', 'replaceWord', 'wordCandidate', 'sentenceEnd', 'frame', 'teachSample', 'error', 'dbg'])
       this.local.on(ev, d => this.emit(ev, d));
     this.hasWords = !!wms?.[0];
     return this;
@@ -44,9 +44,11 @@ export class RecognizerClient {
   push(det, t) {
     if (this.local) return this.local.push(det, t);
     if (!this.worker) return;
-    // a very slow device: never let frames queue up (that would be delay); timestamps keep the features right
-    if (this.inFlight > 2) { this.dropped++; return; }
+    // while the worker reads a long stretch of signing it is busy for a moment: keep up to ~2 s of frames queued
+    // (each is cheap) instead of dropping them, or the pause after a sentence is lost and words come late or never
+    if (this.inFlight > 60) { this.dropped++; return; }
     this.inFlight++; this.worker.postMessage({ type: 'push', det: slimDet(det), t });
   }
   set(opts) { if (this.local) this.local.set(opts); else this.worker?.postMessage({ type: 'set', opts }); }
+  setPersonal(list) { if (this.local) this.local.setPersonal(list); else this.worker?.postMessage({ type: 'personal', list }); }
 }

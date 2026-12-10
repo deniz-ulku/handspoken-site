@@ -79,11 +79,11 @@ export class Model {
   }
 
   /** x: Float32Array of length T*F (T=1 for vector models). Returns Float32Array logits. */
-  forward(x, T = 1) {
+  forward(x, T = 1, upto = this.layers.length) {
     let F = x.length / T;
     let h = new Float32Array(x.length);
     for (let t = 0; t < T; t++) for (let i = 0; i < F; i++) h[t * F + i] = (x[t * F + i] - this.mean[i]) / this.std[i];
-    for (const L of this.layers) {
+    for (const L of this.layers.slice(0, upto)) {
       if (L.type === 'dense') {
         const o = new Float32Array(T * L.out), W = L.W, n = L.in;
         for (let t = 0; t < T; t++) {
@@ -117,6 +117,13 @@ export class Model {
       }
     }
     return h;
+  }
+
+  /** logits + the sign's fingerprint (input of the last layer: what the model 'thinks' the sign looks like) */
+  run(x, T = 1) {
+    const e = this.forward(x, T, this.layers.length - 1), L = this.layers.at(-1), z = new Float32Array(L.out);
+    for (let j = 0; j < L.out; j++) z[j] = L.b[j] + dot(L.W, j * L.in, e, 0, L.in);
+    return { z, e };
   }
 
   predict(x, T = 1) {

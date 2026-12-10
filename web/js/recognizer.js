@@ -30,8 +30,20 @@ export const DEFAULTS = {
   splitBonus: 0.3,         // log-probability bonus per sign (higher = more willing to split)
   splitMaxSeg: 6.0,        // with splitting, motion can run this long before it is cut (it is split afterwards)
   splitConf: 0.5,          // a piece of split motion must be at least this sure to be said
+  splitCuts: 6, splitFast: true,   // split search budget: candidate cut points; quick single model runs while searching
   splitKeep: 0.6,          // the whole motion read as one sign this surely (and not too long) => no split
+  personalBeta: 4, personalTau: 0.75,   // the user's own signs (personal_eval.py)
+  dropUnnamed: 0,          // an unnamed moving sign this long (s) takes its 1-2 stray letters with it (0 = off)
 };
+function softmax(z) { let mx = -Infinity; for (const v of z) mx = Math.max(mx, v); const p = new Float32Array(z.length); let s = 0; for (let i = 0; i < z.length; i++) s += (p[i] = Math.exp(z[i] - mx)); for (let i = 0; i < p.length; i++) p[i] /= s; return p; }
+const normalizeE = e => normalize(e);
+function normalize(e) { let n = 0; for (const v of e) n += v * v; n = Math.sqrt(n) || 1; return Float32Array.from(e, v => v / n); }
+/** best cosine similarity per word between a fingerprint and the user's saved examples [{label, e}] */
+export function personalSims(emb, mine) {
+  const e = normalize(emb), out = new Map();
+  for (const m of mine) { let d = 0; for (let i = 0; i < e.length; i++) d += e[i] * m.e[i]; if (d > (out.get(m.label) ?? -1)) out.set(m.label, d); }
+  return out;
+}
 // base shapes whose movement makes another letter: one letter, never a double, while the shape stays the same
 const DYN_BASE = new Set(['I', 'S', 'O', 'U', 'G']);
 
@@ -48,7 +60,13 @@ export class Recognizer {
   }
   on(ev, fn) { (this.listeners[ev] ||= []).push(fn); return this; }
   emit(ev, d) { for (const f of this.listeners[ev] || []) f(d); }
-  set(opts) { Object.assign(this.o, opts); }
+  set(opts) {
+    // switching teaching on/off: a sign in progress belongs to the old mode, start fresh
+    if ('teach' in opts && !!opts.teach !== !!this.o.teach) { this.seg = null; this.prevSeg = null; this.spelling = false; this.spellCount = 0; }
+    Object.assign(this.o, opts);
+  }
+  /** the user's own signs: [{label, e: number[]}] (fingerprints from 'teachSample') */
+  setPersonal(list) { this.personal = (list || []).map(m => ({ label: m.label, e: Float32Array.from(m.e) })); }
 
   reset() {
     this.fs = new FeatureStream();
@@ -249,18 +267,27 @@ export class Recognizer {
     const dur = t1 - s.t0;
     if (continuing) this.seg = { t0: t, lastActive: t, letters: 0, pauseStart: null, moved: false };
     if (!this.wm) return;
+    if (this.o.debug) this.emit('dbg', { dur: +dur.toFixed(2), letters: s.letters, moved: s.moved, spelling: this.spelling, spellCount: this.spellCount, mode: this.o.mode, teach: !!this.o.teach });
     const prev = this.prevSeg;
     const adjacent = prev && s.t0 - prev.t1 < 0.25 && t1 - prev.t0 < this.o.maxSeg + 0.8;
     if (dur < this.o.minSeg && !adjacent) return;
+    // teaching one of the user's own signs: every sign made is a sample, nothing is said
+    if (this.o.teach) {
+      const e = dur >= this.o.minSeg ? this.embed(s.t0 - 0.1, t1 + 0.1) : null;
+      if (e) { const r = this.classify(s.t0 - 0.1, t1 + 0.1); this.emit('teachSample', { label: r?.label, conf: r?.conf, e: Array.from(e), t0: s.t0, t1 }); }
+      return;
+    }
     // real fingerspelling (3+ letters) owns the motion; 1-2 "letters" inside a sign are usually its handshape
     if (this.o.mode === 'auto' && (s.letters >= 3 || (this.spelling && this.spellCount >= 3 && !s.moved))) return;
     const whole = this.o.split && dur > this.o.splitAbove ? this.classify(s.t0 - 0.1, t1 + 0.1) : null;
     if (whole && !(whole.conf >= this.o.splitKeep && dur <= this.o.maxSeg)) {
       const pieces = this.split(s.t0, t1);
       if (pieces.length > 1) {
+        // a long run of signs: its 1-2 held "letters" are handshapes of those signs, whichever piece is named
+        this.dropSegLetters(s.letters);
         for (const pc of pieces) {
           this.emit('wordCandidate', { ...pc.res, t0: pc.t0, t1: pc.t1, letters: 0, split: true });
-          if (this.accept(pc.res) && pc.res.conf >= this.o.splitConf && pc.res.label.length > 1) this.emitWord(pc.res, { t0: pc.t0, letters: pc === pieces[0] ? s.letters : 0 }, t);
+          if (this.accept(pc.res) && pc.res.conf >= this.o.splitConf && pc.res.label.length > 1) this.emitWord(pc.res, { t0: pc.t0, letters: 0 }, t);
         }
         const last = pieces.at(-1);
         this.prevSeg = { t0: last.t0, t1: last.t1, label: last.res.label, conf: last.res.conf, emitted: this.accept(last.res), letters: 0 };
@@ -285,13 +312,24 @@ export class Recognizer {
     if (!res) return;
     this.emit('wordCandidate', { ...res, t0: s.t0, t1, letters: s.letters });
     this.prevSeg = { t0: s.t0, t1, label: res.label, conf: res.conf, emitted: false, letters: s.letters };
-    if (!this.accept(res)) return;
+    if (!this.accept(res)) {
+      // a long moving sign we could not name: a held letter inside it was its handshape, not spelling
+      if (this.o.dropUnnamed && this.o.mode === 'auto' && s.moved && dur >= this.o.dropUnnamed) this.dropSegLetters(s.letters);
+      return;
+    }
     if (res.label.length === 1) { // dynamic letters (ASL J / Z)
       if (this.o.mode !== 'words') this.commitLetter(res.label.toUpperCase(), res.conf, t);
       return;
     }
     if (s.letters > 0 && res.conf < 0.5) return;   // unsure word vs. a held letter: keep the letter
     this.emitWord(res, s, t);
+  }
+
+  dropSegLetters(n) {
+    if (!n || this.o.mode !== 'auto') return;
+    this.emit('dropLetters', { n });
+    this.spellCount = Math.max(0, this.spellCount - n);
+    if (!this.spellCount) this.spelling = false;
   }
 
   accept(r) { return r.label !== '_none' && r.conf >= this.o.wordConf && r.conf - (r.top[1]?.[1] ?? 0) >= this.o.wordMargin; }
@@ -312,7 +350,8 @@ export class Recognizer {
     if (this.spelling) this.endSpelling(t);
     this.lastWord = { label: res.label, t }; this.lastWordAt = t;
     if (this.prevSeg) this.prevSeg.emitted = true;
-    this.emit('word', { word: res.label, conf: res.conf, top: res.top, t });
+    // the sign's fingerprint goes with the word: if the user corrects it, the app learns their way of signing it
+    this.emit('word', { word: res.label, conf: res.conf, top: res.top, t, e: res.e ? Array.from(normalizeE(res.e), v => Math.round(v * 1e4) / 1e4) : null });
   }
 
   /** best split of [t0, t1] into signs: cuts at slow points, scored by the word model (sum of log-prob + bonus per sign) */
@@ -323,14 +362,15 @@ export class Recognizer {
       const f = fr[i];
       if (f.speed <= fr[i - 1].speed && f.speed <= fr[i + 1].speed && f.t - t0 >= o.splitMin && t1 - f.t >= o.splitMin) cuts.push(f);
     }
-    // keep the slowest points, at least 0.2 s apart, at most 10
+    // keep the slowest points, at least 0.2 s apart, at most splitCuts (each extra point costs model runs)
     cuts.sort((a, b) => a.speed - b.speed);
-    const kept = []; for (const c of cuts) { if (kept.every(k => Math.abs(k.t - c.t) >= 0.2)) kept.push(c); if (kept.length >= 10) break; }
+    const kept = []; for (const c of cuts) { if (kept.every(k => Math.abs(k.t - c.t) >= 0.2)) kept.push(c); if (kept.length >= o.splitCuts) break; }
     const pts = [t0, ...kept.map(c => c.t).sort((a, b) => a - b), t1], n = pts.length, memo = new Map();
     const score = (i, j) => {
       const k = i * 100 + j; if (memo.has(k)) return memo.get(k);
       const d = pts[j] - pts[i];
-      const r = (d < o.splitMin || (d > o.splitMax && !(i === 0 && j === n - 1))) ? null : this.classify(pts[i] - 0.05, pts[j] + 0.05);
+      // searching: one quick model run per piece (no mirror, no extra models); the chosen pieces are read in full below
+      const r = (d < o.splitMin || (d > o.splitMax && !(i === 0 && j === n - 1))) ? null : this.classify(pts[i] - 0.05, pts[j] + 0.05, o.splitFast);
       const v = r ? { r, s: Math.log(Math.max(r.conf, 1e-4)) + o.splitBonus } : null; memo.set(k, v); return v;
     };
     const best = new Array(n).fill(-Infinity), back = new Array(n).fill(-1); best[0] = 0;
@@ -340,6 +380,7 @@ export class Recognizer {
     }
     if (best[n - 1] === -Infinity) return [];
     const out = []; for (let j = n - 1; j > 0; j = back[j]) { const i = back[j]; out.unshift({ t0: pts[i], t1: pts[j], res: score(i, j).r }); }
+    if (o.splitFast) for (const pc of out) pc.res = this.classify(pc.t0 - 0.05, pc.t1 + 0.05) || pc.res;
     // one sign cut in two reads as the same word twice: join neighbours with the same label
     const merged = [];
     for (const pc of out) {
@@ -350,17 +391,48 @@ export class Recognizer {
     return merged;
   }
 
-  classify(t0, t1) {
+  classify(t0, t1, quick = false) {
     let fr = this.frames.filter(f => f.t >= t0 && f.t <= t1);
     if (fr.length < 3) return null;
     if (this.o.fillGaps > 0) fr = fillHandGaps(fr, this.o.fillGaps);
     // interpolate only when frames are sparse (below ~20 fps); at 30 fps the input stays exactly as in training
     const x = buildWindow(fr, fr[0].t, fr[fr.length - 1].t, this.T, this.o.interp && (this.dt || 0) > 0.05);
     // every model sees the sign as made and mirrored (left-handed signers); probabilities are averaged
+    if (quick) { const q = this.wm.predict(x, this.T); let b = 0; for (let i = 1; i < q.length; i++) if (q[i] > q[b]) b = i; return { label: this.wm.labels[b], conf: q[b], top: [[this.wm.labels[b], q[b]]] }; }
     const xm = mirrorWindow(x, this.T), models = [this.wm, ...(this.wmExtra || [])];
-    const p = new Float32Array(this.wm.labels.length);
-    for (const m of models) for (const xx of [x, xm]) { const q = m.predict(xx, this.T); for (let i = 0; i < p.length; i++) p[i] += q[i] / (2 * models.length); }
-    const idx = Array.from(p.keys()).sort((a, b) => p[b] - p[a]);
-    return { label: this.wm.labels[idx[0]], conf: p[idx[0]], top: idx.slice(0, 3).map(i => [this.wm.labels[i], p[i]]) };
+    const C = this.wm.labels.length, p = new Float32Array(C), mine = this.personal?.length ? this.personal : null;
+    let emb = null;
+    for (const m of models) for (const xx of [x, xm]) {
+      let q;
+      if (m === this.wm) {
+        const r = m.run(xx, this.T); q = softmax(r.z);
+        if (!emb) emb = new Float32Array(r.e.length);
+        for (let i = 0; i < emb.length; i++) emb[i] += r.e[i];
+      } else q = m.predict(xx, this.T);
+      for (let i = 0; i < C; i++) p[i] += q[i] / (2 * models.length);
+    }
+    if (!mine) {
+      const idx = Array.from(p.keys()).sort((a, b) => p[b] - p[a]);
+      return { label: this.wm.labels[idx[0]], conf: p[idx[0]], top: idx.slice(0, 5).map(i => [this.wm.labels[i], p[i]]), e: emb };
+    }
+    // the user's own signs: the nearest saved example of each word pulls that word up (or adds a word the model never learned)
+    const sc = new Map(); this.wm.labels.forEach((l, i) => sc.set(l, Math.log(p[i] + 1e-6)));
+    const sim = personalSims(emb, mine), o = this.o;
+    for (const [l, v] of sim) if (v >= o.personalTau) sc.set(l, (sc.get(l) ?? Math.log(1 / C)) + o.personalBeta * 10 * (v - o.personalTau));
+    let mx = -Infinity; for (const v of sc.values()) mx = Math.max(mx, v);
+    let tot = 0; for (const v of sc.values()) tot += Math.exp(v - mx);
+    const top = [...sc].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([l, v]) => [l, Math.exp(v - mx) / tot]);
+    let best = ['', -1]; for (const [l, v] of sim) if (v > best[1]) best = [l, v];
+    return { label: top[0][0], conf: top[0][1], top, mine: sim.get(top[0][0]) ?? 0, mineBest: best, e: emb };
+  }
+
+  /** fingerprint of a recorded stretch of signing (to save as one of the user's own signs) */
+  embed(t0, t1) {
+    let fr = this.frames.filter(f => f.t >= t0 && f.t <= t1);
+    if (fr.length < 3 || !this.wm) return null;
+    if (this.o.fillGaps > 0) fr = fillHandGaps(fr, this.o.fillGaps);
+    const x = buildWindow(fr, fr[0].t, fr[fr.length - 1].t, this.T, this.o.interp && (this.dt || 0) > 0.05);
+    const a = this.wm.run(x, this.T).e, b = this.wm.run(mirrorWindow(x, this.T), this.T).e;
+    return normalize(a.map((v, i) => v + b[i]));
   }
 }
