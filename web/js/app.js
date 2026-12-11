@@ -129,7 +129,9 @@ function preload() {
     await new Promise(res => { navigator.serviceWorker.addEventListener('controllerchange', res, { once: true }); setTimeout(res, 90000); });
   })();
   Object.assign(early, {
-    vision: swDone.then(async () => { const v = new Vision(); v.simFail = +(params.get('nohand') || 0);
+    vision: swDone.then(async () => { const v = new Vision(); v.simFail = +(params.get('nohand') || 0); v.zoomScale = +(params.get('zscale') || 1);
+      // wrist zoom only for bad cameras (runs39/40: good cameras singles 82.7 vs 82.3, fast sentences 45 vs 36% without it)
+      if (params.get('zoom') !== '1') v.zoomOff = true;
       // Android Chrome: some phones' GPUs (seen on a Galaxy Z Fold 7) give the hand tracker blank camera frames when it
       // reads the <video> directly; a canvas copy avoids that. Start there; the watcher can still move to the CPU.
       if (params.get('canvas') === '1' || (params.get('canvas') !== '0' && /Android/i.test(navigator.userAgent))) { v.handViaCanvas = true; v.fbStep = 1; } await v.init({ usePose: true, preferGPU: params.get('gpu') !== '0',
@@ -329,6 +331,7 @@ function liftFrame(src) {
 function badCameraMode(why) {
   cam.on = true; SV.badcam = why;
   vision.setHandConf(0.15);
+  if (params.get('zoom') !== '0') { vision.zoomOff = false; vision.zoomN = 0; vision.zoomMs = 0; }
   recognizer.setWordModel?.('models/' + (params.get('bcmodel') || 'words_tr_harsh2') + '.json', params.get('bcens') === '1');   // ?bcens=1: average with the normal model
   if (why !== 'forced') toast('Görüntü zayıf. Zor koşullar için tanıma ayarlandı.');
   log('badcam', { why });

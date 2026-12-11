@@ -144,7 +144,7 @@ export class Vision {
       const cx = (wr.x + 0.35 * (wr.x - el.x)) * W, cy = (wr.y + 0.35 * (wr.y - el.y)) * H;
       if (cx < -0.1 * W || cx > 1.1 * W || cy < -0.1 * H || cy > 1.1 * H) continue;
       if (hands.some(h2 => Math.hypot(h2.raw[0].x * W - cx, h2.raw[0].y * H - cy) < 0.6 * sh)) continue;
-      const S = Math.max(40, sh), x0 = cx - S / 2, y0 = cy - S / 2;
+      const S = Math.max(40, sh * (this.zoomScale || 1)), x0 = cx - S / 2, y0 = cy - S / 2;
       g.fillStyle = '#000'; g.fillRect(0, 0, 224, 224);
       g.drawImage(src, x0, y0, S, S, 0, 0, 224, 224);
       let r; try { r = this.zoomTask.detect(c); } catch { continue; }
