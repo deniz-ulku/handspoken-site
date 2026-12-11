@@ -18,7 +18,7 @@ async function create(settings) {
   const S = { voice: 'woman', name: '', corner: 'bottom-left', ...settings };
   const [lm, wm, sp] = await Promise.all([
     Model.load(base + 'models/tid_letters.json'),
-    Model.load(base + 'models/words_tr_full.json'),
+    Model.load(base + 'models/words_tr_js.json'),
     TrSpeller.load(base + 'data/words_tr.txt', [], base + 'data/names_tr.txt'),
   ]);
   sp.setNames([S.name]);

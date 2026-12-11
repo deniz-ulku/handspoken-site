@@ -39,7 +39,7 @@ const log = (type, d = {}) => { SV.events.push({ type, ...d, at: performance.now
 // ---------------- state ----------------
 const speaker = new Speaker();
 let speller, composer, recognizer, vision, output, captions, letterModel, wordModel, wordModelsExtra = [];
-const WORD_MODEL_FILES = 'words_tr_full'; // + words_tr_full2 ensemble measured only +0.3 pt live (noise); try ?words=words_tr_full,words_tr_full2
+const WORD_MODEL_FILES = 'words_tr_js';   // runs53-54: trained with the app's own JS landmarks too; singles 84.7/83.7 vs 83.7/83.0, fast 43 vs 42, sentences 52.0 vs 51.3; // + words_tr_full2 ensemble measured only +0.3 pt live (noise); try ?words=words_tr_full,words_tr_full2
 let lastToks = [];
 let running = false, lastSpoken = null, callWin = null, call = null, myVoice = null;
 const ROOM = (params.get('oda') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
@@ -264,7 +264,7 @@ function loop() {
   const next = video.requestVideoFrameCallback ? cb => video.requestVideoFrameCallback(cb) : cb => requestAnimationFrame(cb);
   const step = () => {
     if (!running) return;
-    try { tick(video); } catch (e) { console.error(e); SV.error = String(e.stack || e); }
+    if (!SV.extracting) try { tick(video); } catch (e) { console.error(e); SV.error = String(e.stack || e); }
     next(step);
   };
   next(step);
@@ -581,6 +581,27 @@ SV.playClip = url => new Promise((res, rej) => {
   v.onended = () => res(); v.onerror = () => rej(new Error('video error ' + url));
   v.src = url; v.play().catch(rej);
 });
+// training data from the app's own tracker: step through a clip frame by frame (30 fps) and return the raw
+// landmarks in the same layout as training/extract_words.py (hands x*aspect, hlab, hscore, pose with visibility)
+SV.extractClip = async url => {
+  SV.extracting = true;   // the live loop stays out of the tracker while we step through the clip
+  const v = $('video'); v.loop = false; v.srcObject = null; v.pause();
+  await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('video error ' + url)); v.src = url; });
+  const blank = document.createElement('canvas'); blank.width = blank.height = 64;
+  SV._xts = (SV._xts || performance.now()) + 2000;
+  for (let k = 0; k < 3; k++) { SV._xts += 34; vision.detect(blank, SV._xts); }   // drop tracking from the last clip
+  const out = { t: [], hands: [], hpres: [], hscore: [], hlab: [], pose: [] };
+  const seek = t => new Promise(res => { v.onseeked = res; v.currentTime = t; });
+  for (let t = 0, i = 0; t < v.duration - 0.001 && i < 400; t += 1 / 30, i++) {
+    await seek(t); SV._xts += 1000 / 30;
+    const d = vision.detect(v, SV._xts);
+    const H = [0, 1].map(k => d.hands[k] ? d.hands[k].lm : Array.from({ length: 21 }, () => [0, 0, 0]));
+    out.t.push(t); out.hands.push(H); out.hpres.push([0, 1].map(k => d.hands[k] ? 1 : 0));
+    out.hscore.push([0, 1].map(k => d.hands[k]?.score ?? 0)); out.hlab.push([0, 1].map(k => d.hands[k]?.label ?? ''));
+    out.pose.push(d.pose ? d.pose : Array.from({ length: 33 }, () => [0, 0, 0, 0]));
+  }
+  return out;
+};
 // one still frame (image/canvas) through the same tracker + recogniser (browsers without a usable video decoder in tests)
 SV.feedFrame = src => { const now = performance.now(); const det = vision.detect(src, now); SV.stats.frames++; recognizer.push(det, now / 1000); drawOverlay(det); return det.hands.length; };
 // hands resting / out of view for `sec` seconds (real time, so timestamps stay monotonic)

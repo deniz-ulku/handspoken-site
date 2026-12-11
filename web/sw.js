@@ -1,8 +1,8 @@
 // Offline support: everything the app needs is cached on first visit.
-const VERSION = 'handspoken-tr-v41';
+const VERSION = 'handspoken-tr-v42';
 const ASSETS = [
   'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_internal.js', 'vendor/mediapipe/wasm/vision_wasm_internal.wasm', 'models/hand_landmarker.task',
-  'models/pose_landmarker_lite.task', 'models/tid_letters.json', 'models/words_tr_full.json', './',
+  'models/pose_landmarker_lite.task', 'models/tid_letters.json', 'models/words_tr_js.json', './',
   'index.html', 'manifest.webmanifest', 'css/app.css', 'css/onboard.css', 'js/app.js', 'js/onboard.js', 'media/entry.jpg',
   'js/vision.js', 'js/nn.js', 'js/features.js', 'js/wordseq.js',
   'js/recognizer.js', 'js/recognizer_client.js', 'js/recognizer_worker.js', 'js/composer.js', 'js/speller.js', 'js/speller_tr.js',
