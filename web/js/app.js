@@ -39,6 +39,9 @@ const log = (type, d = {}) => { SV.events.push({ type, ...d, at: performance.now
 // ---------------- state ----------------
 const speaker = new Speaker();
 let speller, composer, recognizer, vision, output, captions, letterModel, wordModel, wordModelsExtra = [];
+// phones: a portrait frame cuts raised hands off, so 'hands lost' falsely switched on bad-camera mode (slower, worse
+// model), and the extra zoom tracker cost memory (the tab got reloaded). Phones keep only the darkness switch.
+const PHONE = /Android|iPhone|iPad/i.test(navigator.userAgent);
 const WORD_MODEL_FILES = 'words_tr_js';   // runs53-54: trained with the app's own JS landmarks too; singles 84.7/83.7 vs 83.7/83.0, fast 43 vs 42, sentences 52.0 vs 51.3; // + words_tr_full2 ensemble measured only +0.3 pt live (noise); try ?words=words_tr_full,words_tr_full2
 let lastToks = [];
 let running = false, lastSpoken = null, callWin = null, call = null, myVoice = null;
@@ -138,7 +141,7 @@ function preload() {
       ...(params.has('hconf') ? { handConf: +params.get('hconf') } : {}),
       ...(params.get('hand') === 'lite' ? { handModel: 'models/hand_landmarker_lite.task' } : {}),
       poseWorker: params.get('posew') === '1',
-      zoom: params.get('zoom') !== '0', ...(params.has('zconf') ? { zoomConf: +params.get('zconf') } : {}),
+      zoom: params.get('zoom') === '1' || (params.get('zoom') !== '0' && !PHONE), ...(params.has('zconf') ? { zoomConf: +params.get('zconf') } : {}),
       onProgress: f => { early.progress = f; showLoad(f); } });
       // phones: check once that the GPU tracks correctly (else move tracking to the CPU) - no user action needed
       if (params.get('selftest') === '1' || (params.get('selftest') !== '0' && /Android/i.test(navigator.userAgent))) {
@@ -320,7 +323,8 @@ function watchCamera(src, det, now) {
   if (now - cam.t0 < 10000) return;
   const handRate = cam.armF >= 25 ? cam.armHand / cam.armF : 1, luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 128;
   log('camcheck', { handRate: +handRate.toFixed(2), arm: cam.armF, luma: Math.round(luma) });
-  if (handRate < 0.75 || luma < 40) badCameraMode(handRate < 0.75 ? 'hands' : 'dark');
+  const handsBad = handRate < 0.75 && !PHONE;
+  if (handsBad || luma < 40) badCameraMode(handsBad ? 'hands' : 'dark');
   else Object.assign(cam, { t0: now, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0 });   // keep watching (light can change)
 }
 const LIFT = params.get('lift');
