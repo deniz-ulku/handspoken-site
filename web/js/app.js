@@ -210,6 +210,7 @@ function wireRecognizer() {
     renderSpell(); renderRibbon();
   });
   recognizer.on('word', d => {
+    hideGuess();
     if (practice?.heard('word', d.word)) celebrate();
     composer.pushWord(d.word); log('word', { word: d.word, conf: d.conf, top: d.top });
     const tok = composer.tokens.at(-1); if (tok?.type === 'word') tok.rec = { top: d.top, e: d.e };
@@ -220,7 +221,11 @@ function wireRecognizer() {
   recognizer.on('replaceWord', d => { composer.replaceLastWord(d.word); log('replace', { word: d.word, conf: d.conf }); renderRibbon(); });
   recognizer.on('teachSample', onTeachSample);
   if (mine.length) recognizer.setPersonal?.(mine.map(m => ({ label: m.label, e: m.e })));
-  recognizer.on('wordCandidate', d => log('candidate', { label: d.label, conf: d.conf, top: d.top, dur: d.t1 - d.t0 }));
+  recognizer.on('wordCandidate', d => {
+    log('candidate', { label: d.label, conf: d.conf, top: d.top, dur: d.t1 - d.t0 });
+    // unsure sign: if no word follows, offer the 3 best guesses to tap (bad cameras: right word in top 3 ~64%)
+    clearTimeout(guessT); guessT = setTimeout(() => showGuess(d), 400);
+  });
   recognizer.on('sentenceEnd', () => finishSentence());
   recognizer.on('frame', d => renderLive(d));
 }
@@ -269,6 +274,7 @@ function loop() {
 // Dark / low-resolution / blurry video loses hands. Measured on 300 such clips: default setup 8% right, bad-camera
 // setup (hand tracker confidence .15 + model trained on degraded video) 20%; on good cameras that setup costs 7 points,
 // so it is switched on only when this camera is clearly bad: hands found in < 75% of frames where an arm is raised (good cameras: 90-100%, bad: 15-86%), or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
+const GUESS = params.get('guess') ?? '1';   // '0' = no unsure-sign suggestions
 const BADCAM = params.get('badcam') ?? 'auto';   // runs28: bad webcams 1.7 -> 15.0%, good cameras 80.5 -> 81.3% (?badcam=0 turns it off)
 const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
 // hands never found while the arms are clearly raised => the tracker itself is broken on this device: try fallbacks
@@ -370,7 +376,7 @@ function tick(video) {
     vision.switchHandModel(LITE_HAND).then(ok => { if (ok) { SV.stats.handMs = 0; log('handModel', { model: 'lite' }); } });
   }
   if (S.perf === 'auto') {
-    vision.poseEvery = emaMs > 80 ? 3 : emaMs > 45 ? 2 : 1;   // the body moves slowly; hands are tracked every frame
+    vision.poseEvery = Math.max(+(params.get('posevery') || 1), emaMs > 80 ? 3 : emaMs > 45 ? 2 : 1);   // the body moves slowly; hands are tracked every frame
     skip = emaMs > 110 ? 1 : 0;
   }
   const t1 = performance.now();
@@ -454,6 +460,27 @@ function renderRibbon() {
     if (lastToks.some(k => k.rec)) renderChips(lastToks, S.muted ? 'Gösterildi.' : 'Seslendirildi.');
     else g.textContent = S.muted ? 'Gösterildi (ses kapalı)' : 'Seslendirildi';
   } else { t.innerHTML = '<span class="placeholder">İşaret yapmaya başla. Söylediklerin burada görünür.</span>'; g.textContent = ''; }
+}
+
+// ---- unsure sign: tap one of the 3 best guesses (speaks it and teaches the app) ----
+let guessT = 0;
+function hideGuess() { clearTimeout(guessT); const g = $('guess'); if (g) g.hidden = true; }
+function showGuess(d) {
+  const g = $('guess'); if (!g || GUESS === '0' || d.letters > 0 || !Array.isArray(d.top)) return;
+  const top = d.top.filter(x => x[0].length > 1 && x[1] >= 0.08).slice(0, 3);
+  if (!top.length) return;
+  g.innerHTML = '<span>Emin değilim. Hangisi?</span>' + top.map(x => `<button type="button" data-l="${escapeHtml(x[0])}">${escapeHtml(wordText(x[0]))}</button>`).join('');
+  g.hidden = false; log('guess', { top: top.map(x => x[0]) });
+  clearTimeout(g._t); g._t = setTimeout(() => { g.hidden = true; }, 6000);
+  g.onclick = ev => {
+    const b = ev.target.closest('button[data-l]'); if (!b) return;
+    const label = b.dataset.l; g.hidden = true;
+    composer.pushWord(label);
+    const tok = composer.tokens.at(-1); if (tok?.type === 'word') tok.rec = { top: d.top, e: d.e };
+    if (d.e) { mine.push({ label, e: d.e }); const same = mine.filter(x => x.label === label); if (same.length > 5) mine.splice(mine.indexOf(same[0]), 1); saveMine(); }
+    log('guessPick', { label }); if (S.speakMode === 'word') say(wordText(label));
+    renderRibbon();
+  };
 }
 
 // ---- correcting a word teaches the app: tap a sign, pick what you meant ----
