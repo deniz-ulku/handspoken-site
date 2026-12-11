@@ -467,7 +467,7 @@ let guessT = 0;
 function hideGuess() { clearTimeout(guessT); const g = $('guess'); if (g) g.hidden = true; }
 function showGuess(d) {
   const g = $('guess'); if (!g || GUESS === '0' || d.letters > 0 || !Array.isArray(d.top)) return;
-  const top = d.top.filter(x => x[0].length > 1 && x[1] >= 0.08).slice(0, 3);
+  const top = d.top.filter(x => x[0].length > 1).slice(0, 4);
   if (!top.length) return;
   g.innerHTML = '<span>Emin değilim. Hangisi?</span>' + top.map(x => `<button type="button" data-l="${escapeHtml(x[0])}">${escapeHtml(wordText(x[0]))}</button>`).join('');
   g.hidden = false; log('guess', { top: top.map(x => x[0]) });
