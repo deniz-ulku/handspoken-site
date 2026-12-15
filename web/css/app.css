@@ -173,7 +173,7 @@ a { color: var(--cobalt); }
 :root {
   --bg: #0b0907; --bg-2: #14100c; --bg-3: #1c1712;
   --paper: var(--bg); --paper-2: var(--bg-3);
-  --ink: #efe7db; --ink-2: #a99b8a; --faint: rgba(239,231,219,.42);
+  --ink: #efe7db; --ink-2: #a99b8a; --faint: rgba(239,231,219,.56);
   --hair: rgba(239,231,219,.13); --hair-2: rgba(239,231,219,.24);
   --accent: #d6b07a; --accent-ink: #19110a;
   --cobalt: var(--accent); --marigold: #e8c48e; --line: var(--hair-2);

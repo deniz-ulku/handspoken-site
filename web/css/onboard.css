@@ -1,6 +1,6 @@
 /* Step-by-step start menu (web/js/onboard.js). Shared by the start page and the app; uses its own scoped tokens. */
 .ob {
-  --ob-ink: #efe7db; --ob-ink-2: #a99b8a; --ob-ink-3: rgba(239,231,219,.42);
+  --ob-ink: #efe7db; --ob-ink-2: #a99b8a; --ob-ink-3: rgba(239,231,219,.56);
   --ob-hair: rgba(239,231,219,.1); --ob-hair-2: rgba(239,231,219,.2);
   --ob-raise: rgba(239,231,219,.045); --ob-raise-2: rgba(239,231,219,.08);
   --ob-accent: #d6b07a; --ob-accent-ink: #19110a; --ob-err: #e08a7c;

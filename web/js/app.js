@@ -13,6 +13,7 @@ import { SIGNS } from './tr.js';
 import { PointsFilter, HandsFilter } from './smooth.js';
 import { mountOnboard } from './onboard.js';
 import { startTrace } from './trace.js';
+import { handsBad } from './camwatch.js';
 let stopTrace = null;
 
 const $ = id => document.getElementById(id);
@@ -288,10 +289,10 @@ function loop() {
 // ---------------- bad camera: notice it and switch to the bad-camera setup ----------------
 // Dark / low-resolution / blurry video loses hands. Measured on 300 such clips: default setup 8% right, bad-camera
 // setup (hand tracker confidence .15 + model trained on degraded video) 20%; on good cameras that setup costs 7 points,
-// so it is switched on only when this camera is clearly bad: hands found in < 75% of frames where an arm is raised (good cameras: 90-100%, bad: 15-86%), or a very dark picture, over a 10 s window. ?badcam=1 forces it, ?badcam=0 never.
+// so it is switched on only when this camera is clearly bad: hands lost while an arm is raised (rule and numbers: camwatch.js), or a very dark picture, over 10 s windows. ?badcam=1 forces it, ?badcam=0 never, ?badcam=watch only logs.
 const GUESS = params.get('guess') ?? '1';   // '0' = no unsure-sign suggestions
 const BADCAM = params.get('badcam') ?? 'auto';   // runs28: bad webcams 1.7 -> 15.0%, good cameras 80.5 -> 81.3% (?badcam=0 turns it off)
-const cam = { t0: 0, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
+const cam = { t0: 0, armF: 0, armHand: 0, hist: [], lumaSum: 0, lumaN: 0, lastLuma: 0, on: false, lumaC: null };
 // hands never found while the arms are clearly raised => the tracker itself is broken on this device: try fallbacks
 const handWatch = { arm: 0, hand: 0, busy: false, done: false };
 // ?diag=1: one line of tracking facts on screen (for a phone screenshot when tracking fails there)
@@ -335,8 +336,9 @@ function watchCamera(src, det, now) {
   if (now - cam.t0 < 10000) return;
   const handRate = cam.armF >= 25 ? cam.armHand / cam.armF : 1, luma = cam.lumaN ? cam.lumaSum / cam.lumaN : 128;
   log('camcheck', { handRate: +handRate.toFixed(2), arm: cam.armF, luma: Math.round(luma) });
-  const handsBad = handRate < 0.75 && !PHONE;
-  if (handsBad || luma < 40) badCameraMode(handsBad ? 'hands' : 'dark');
+  cam.hist.push({ arm: cam.armF, hand: cam.armHand }); if (cam.hist.length > 12) cam.hist.shift();
+  const lost = !PHONE && handsBad(cam.hist);
+  if ((lost || luma < 40) && BADCAM !== 'watch') badCameraMode(lost ? 'hands' : 'dark');
   else Object.assign(cam, { t0: now, armF: 0, armHand: 0, lumaSum: 0, lumaN: 0 });   // keep watching (light can change)
 }
 const LIFT = params.get('lift');

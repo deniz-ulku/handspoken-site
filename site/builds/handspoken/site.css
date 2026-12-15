@@ -1,5 +1,5 @@
 :root {
-  --bg: #0b0907; --ink: #efe7db; --soft: #a99b8a; --faint: rgba(239,231,219,.42);
+  --bg: #0b0907; --ink: #efe7db; --soft: #a99b8a; --faint: rgba(239,231,219,.56);
   --hair: rgba(239,231,219,.13); --accent: #d6b07a; --accent-ink: #19110a;
   --sans: "Geist", system-ui, sans-serif; --serif: "Instrument Serif", Georgia, serif;
   --gap: clamp(14px, 1.4vw, 22px);
