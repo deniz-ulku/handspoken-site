@@ -1,5 +1,5 @@
 // Offline support: everything the app needs is cached on first visit.
-const VERSION = 'handspoken-tr-v43';
+const VERSION = 'handspoken-tr-v44';
 const ASSETS = [
   'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/wasm/vision_wasm_internal.js', 'vendor/mediapipe/wasm/vision_wasm_internal.wasm', 'models/hand_landmarker.task',
   'models/pose_landmarker_lite.task', 'models/tid_letters.json', 'models/words_tr_js.json', './',
@@ -7,7 +7,7 @@ const ASSETS = [
   'js/vision.js', 'js/nn.js', 'js/features.js', 'js/wordseq.js',
   'js/recognizer.js', 'js/recognizer_client.js', 'js/recognizer_worker.js', 'js/composer.js', 'js/speller.js', 'js/speller_tr.js',
   'js/tr.js', 'js/speech.js', 'js/voicefx.js', 'js/tts_worker.js',
-  'js/captions.js', 'js/speakers.js', 'js/output.js', 'js/practice.js', 'js/smooth.js', 'js/pose_worker.js',
+  'js/captions.js', 'js/speakers.js', 'js/output.js', 'js/practice.js', 'js/smooth.js', 'js/pose_worker.js', 'js/trace.js',
   'js/virtual_devices.js', 'js/i18n.js', 'js/call.js', 'data/words_tr.txt',
   'data/practice.json', 'data/names_tr.txt', 'icons/icon.svg', 'icons/icon-192.png',
   'icons/icon-512.png', 'fonts/geist-latin.woff2', 'fonts/geist-latin-ext.woff2', 'fonts/instrumentserif-italic-400-latin.woff2',

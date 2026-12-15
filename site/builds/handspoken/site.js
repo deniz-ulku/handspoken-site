@@ -84,7 +84,7 @@ function reader(wm, v, seg) {
   } };
 }
 try {
-  const [signs, wm] = await Promise.all([fetch('data/signs.json').then(r => r.json()), Model.load('../../../web/models/words_tr_full.json')]);
+  const [signs, wm] = await Promise.all([fetch('data/signs.json').then(r => r.json()), Model.load('../../../web/models/words_tr_js.json')]);
   reads = { sen: reader(wm, signs.sen, SEN), nasil: reader(wm, signs.nasil, NAS) };
   reads.sentence = composeTR([reads.sen.final.g, reads.nasil.final.g].map(g => ({ type: 'word', gloss: g })));
   sigs = signs; lastKey = ''; frame(); live();

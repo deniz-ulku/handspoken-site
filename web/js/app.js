@@ -43,6 +43,8 @@ let speller, composer, recognizer, vision, output, captions, letterModel, wordMo
 // model), and the extra zoom tracker cost memory (the tab got reloaded). Phones keep only the darkness switch.
 const PHONE = /Android|iPhone|iPad/i.test(navigator.userAgent);
 const WORD_MODEL_FILES = 'words_tr_js';   // runs53-54: trained with the app's own JS landmarks too; singles 84.7/83.7 vs 83.7/83.0, fast 43 vs 42, sentences 52.0 vs 51.3; // + words_tr_full2 ensemble measured only +0.3 pt live (noise); try ?words=words_tr_full,words_tr_full2
+// word model for bad cameras. tools/build_deploy.sh reads both names above/here to decide which models are shipped.
+const BADCAM_MODEL_FILE = 'words_tr_harsh2';
 let lastToks = [];
 let running = false, lastSpoken = null, callWin = null, call = null, myVoice = null;
 const ROOM = (params.get('oda') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
@@ -109,9 +111,18 @@ async function start(src) {
   setStatus('Hazır. İşaret yapmaya başla.', 'ok');
   SV.ready = true; log('ready');
   setTimeout(() => speaker.warm(), 500);     // the offline voice downloads only now, after recognition
+  if (!TEST && BADCAM !== '0') cacheBadCamModel();
   if (ROOM) startCall(ROOM);
   else if (params.has('yeni') || src.then === 'call') { startCall(newRoomCode()).then(() => $('callCopy').focus()); }
   else if (src.then === 'try') setPractice(true);
+}
+
+// Bad-camera mode may start later without internet: put its model in the offline cache once the app is running.
+// (Not in the sw.js install list: that would delay the first start by 2.5 MB.)
+async function cacheBadCamModel() {
+  const sw = navigator.serviceWorker; if (!sw) return;
+  if (!sw.controller) await new Promise(res => sw.addEventListener('controllerchange', res, { once: true }));
+  fetch(`models/${BADCAM_MODEL_FILE}.json`).catch(() => {});   // sw.js stores big files it fetches
 }
 
 // Everything starts downloading the moment the page opens (before the camera is even allowed):
@@ -205,6 +216,7 @@ async function loadModels() {
 // RECOGNITION EVENTS => TEXT + VOICE
 // ======================================================================
 function wireRecognizer() {
+  recognizer.on('wordModel', d => { log('wordModel', d); if (!d.ok) console.warn('bad-camera word model not loaded', d.message); });
   recognizer.on('letter', d => { if (practice?.heard('letter', d.letter)) celebrate(); composer.pushLetter(d.letter, d.alts); log('letter', d); renderSpell(true); renderRibbon(); });
   recognizer.on('retractLetter', () => { if (composer.spell) composer.backspace(); log('retract'); renderSpell(); });
   recognizer.on('spellEnd', () => {
@@ -342,7 +354,7 @@ function badCameraMode(why) {
   cam.on = true; SV.badcam = why;
   vision.setHandConf(0.15);
   if (params.get('zoom') !== '0') { vision.zoomOff = false; vision.zoomN = 0; vision.zoomMs = 0; }
-  recognizer.setWordModel?.('models/' + (params.get('bcmodel') || 'words_tr_harsh2') + '.json', params.get('bcens') === '1');   // ?bcens=1: average with the normal model
+  recognizer.setWordModel?.('models/' + (params.get('bcmodel') || BADCAM_MODEL_FILE) + '.json', params.get('bcens') === '1');   // ?bcens=1: average with the normal model
   if (why !== 'forced') toast('Görüntü zayıf. Zor koşullar için tanıma ayarlandı.');
   log('badcam', { why });
 }
